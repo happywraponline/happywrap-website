@@ -115,7 +115,15 @@ function setCsrf(response) {
   return token;
 }
 
-app.get("/api/health", async (_request, response) => {
+app.get(["/api", "/api/"], (_request, response) => {
+  response.json({
+    status: "ok",
+    health: "/api/health",
+    message: "HappyWrap API"
+  });
+});
+
+app.get(["/api/health", "/api/health/"], async (_request, response) => {
   try {
     await prisma.adminUser.findFirst({ select: { id: true } });
     response.json({ status: "ok", database: "ok" });
