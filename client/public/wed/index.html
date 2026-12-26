@@ -1,0 +1,214 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="theme-color" content="#f5f0e8" />
+  <meta name="description" content="Explore Hindu, Islamic and Christian wedding invitation sample templates." />
+  <title>Wedding Invitation Collection</title>
+  <style>
+    :root {
+      --cream: #f5f0e8;
+      --paper: #fffdf9;
+      --ink: #292e2a;
+      --muted: #77766f;
+      --sage: #526b5d;
+      --sage-dark: #3d5548;
+      --sage-pale: #e8eee8;
+      --line: #e6ded2;
+      --gold: #b79a66;
+      --shadow: 0 22px 65px rgba(48, 53, 46, .10);
+    }
+    * { box-sizing: border-box; }
+    html { scroll-behavior: smooth; }
+    body {
+      margin: 0;
+      min-height: 100vh;
+      color: var(--ink);
+      background:
+        radial-gradient(circle at 8% 12%, rgba(183,154,102,.12), transparent 23rem),
+        radial-gradient(circle at 92% 82%, rgba(82,107,93,.10), transparent 26rem),
+        var(--cream);
+      font-family: Arial, Helvetica, sans-serif;
+    }
+    .page-shell { width: min(1120px, calc(100% - 40px)); margin: 0 auto; padding: 28px 0 34px; }
+    .topbar { display: flex; align-items: center; justify-content: space-between; gap: 18px; padding: 4px 2px 24px; }
+    .brand { display: flex; align-items: center; gap: 11px; color: var(--sage-dark); font: 700 13px Arial, sans-serif; letter-spacing: .13em; text-transform: uppercase; }
+    .brand-mark { display: grid; place-items: center; width: 38px; height: 38px; border: 1px solid #c9d3c9; border-radius: 50%; background: rgba(255,253,249,.7); color: var(--sage); font: 21px Georgia, serif; }
+    .top-note { color: var(--muted); font-size: 11px; letter-spacing: .16em; text-transform: uppercase; }
+    .hero {
+      position: relative; overflow: hidden; isolation: isolate;
+      min-height: 330px; display: grid; place-items: center; text-align: center;
+      padding: 58px 24px 62px; border: 1px solid var(--line); border-radius: 26px;
+      background: linear-gradient(135deg, rgba(255,253,249,.97), rgba(250,247,240,.94)); box-shadow: var(--shadow);
+    }
+    .hero::before, .hero::after { content: "✦"; position: absolute; z-index: -1; color: rgba(183,154,102,.30); font-size: 118px; line-height: 1; }
+    .hero::before { left: 5%; top: 13%; transform: rotate(-18deg); }
+    .hero::after { right: 6%; bottom: 8%; transform: rotate(17deg); font-size: 150px; }
+    .ornament { display: flex; align-items: center; justify-content: center; gap: 13px; margin-bottom: 17px; color: var(--gold); font-size: 13px; letter-spacing: .28em; text-transform: uppercase; }
+    .ornament::before, .ornament::after { content: ""; width: 42px; height: 1px; background: #cdbb99; }
+    h1 { margin: 0; font: 400 clamp(39px, 7vw, 68px)/1.05 Georgia, 'Times New Roman', serif; letter-spacing: -.035em; }
+    h1 span { color: var(--sage); font-style: italic; }
+    .hero-copy { max-width: 560px; margin: 19px auto 0; color: var(--muted); font-size: 15px; line-height: 1.8; }
+    .hero-flourish { margin-top: 25px; color: var(--gold); font: 24px Georgia, serif; letter-spacing: .28em; }
+    .section-heading { display: flex; align-items: end; justify-content: space-between; gap: 20px; margin: 48px 2px 19px; }
+    .section-kicker { margin: 0 0 7px; color: var(--sage); font-size: 10px; font-weight: 700; letter-spacing: .2em; text-transform: uppercase; }
+    h2 { margin: 0; font: 400 clamp(25px, 4vw, 34px)/1.2 Georgia, serif; }
+    .section-hint { margin: 0 0 3px; color: var(--muted); font-size: 12px; }
+    .template-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 18px; }
+    .template-card {
+      --theme: var(--sage); --tint: var(--sage-pale);
+      position: relative; display: flex; flex-direction: column; min-height: 310px; overflow: hidden;
+      padding: 25px 23px 22px; border: 1px solid var(--line); border-radius: 19px;
+      background: var(--paper); box-shadow: 0 10px 28px rgba(48,53,46,.045);
+      transition: transform .22s ease, box-shadow .22s ease, border-color .22s ease;
+    }
+    .template-card:hover { transform: translateY(-6px); border-color: color-mix(in srgb, var(--theme), white 45%); box-shadow: 0 19px 38px rgba(48,53,46,.11); }
+    .template-card.hindu {
+      --theme: #9a6848;
+      --tint: #f3e9dc;
+      border-color: #dfcdb8;
+      background:
+        radial-gradient(circle at 92% 8%, rgba(183,137,91,.10), transparent 9rem),
+        linear-gradient(145deg, #fffdf8 0%, #f8f1e7 58%, #f2e8da 100%);
+    }
+    .template-card.hindu::before {
+      content: "✺";
+      position: absolute;
+      top: 76px;
+      right: -12px;
+      color: rgba(154,104,72,.075);
+      font: 112px/1 Georgia, serif;
+      pointer-events: none;
+    }
+    .template-card.hindu .artwork {
+      color: #8e6043;
+      border: 1px solid rgba(166,126,88,.28);
+      background:
+        radial-gradient(circle at center, rgba(255,250,239,.72), transparent 48%),
+        repeating-radial-gradient(circle at center, transparent 0 17px, rgba(142,96,67,.075) 18px 19px),
+        linear-gradient(135deg, #e8d1b1, #d8b58c 52%, #c99a70);
+    }
+    .template-card.hindu .artwork::before,
+    .template-card.hindu .artwork::after {
+      width: 88px;
+      height: 88px;
+      border-width: 1px;
+      opacity: .28;
+      color: #fffaf0;
+    }
+    .template-card.hindu .artwork-symbol {
+      color: #765039;
+      text-shadow: 0 1px 0 rgba(255,250,239,.55);
+    }
+    .template-card.hindu .card-tag {
+      color: #80583d;
+      background: #eee0ce;
+    }
+    .template-card.hindu .open-link {
+      border-color: #9a6848;
+      background: #9a6848;
+      color: #fffdf8;
+    }
+    .template-card.hindu .open-link:hover {
+      background: #f8f1e7;
+      color: #80583d;
+    }
+    .template-card.islamic { --theme: #66816f; --tint: #edf1e9; }
+    .template-card.christian { --theme: #8b7468; --tint: #f2ece7; }
+    .card-top { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+    .card-number { color: #a49b8d; font: 12px Georgia, serif; letter-spacing: .12em; }
+    .card-tag { padding: 7px 10px; border-radius: 30px; background: var(--tint); color: var(--theme); font-size: 9px; font-weight: 700; letter-spacing: .12em; text-transform: uppercase; }
+    .artwork { position: relative; display: grid; place-items: center; width: 100%; height: 112px; margin: 20px 0 17px; overflow: hidden; border-radius: 13px; background: var(--tint); color: var(--theme); }
+    .artwork::before, .artwork::after { content: ""; position: absolute; width: 100px; height: 100px; border: 1px solid currentColor; border-radius: 50%; opacity: .20; }
+    .artwork::before { transform: translate(-35px, 22px); }
+    .artwork::after { transform: translate(35px, -22px); }
+    .artwork-symbol { position: relative; z-index: 1; font: 57px/1 Georgia, serif; }
+    .card-title { margin: 0; font: 400 25px/1.15 Georgia, serif; }
+    .card-description { min-height: 44px; margin: 9px 0 20px; color: var(--muted); font-size: 12px; line-height: 1.7; }
+    .open-link { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: auto; padding: 13px 15px; border: 1px solid var(--theme); border-radius: 9px; background: var(--theme); color: white; text-decoration: none; font-size: 11px; font-weight: 700; letter-spacing: .06em; transition: background .18s ease, color .18s ease; }
+    .open-link:hover { background: transparent; color: var(--theme); }
+    .open-link:focus-visible { outline: 3px solid color-mix(in srgb, var(--theme), transparent 65%); outline-offset: 3px; }
+    .open-link span:last-child { font-size: 19px; line-height: 10px; }
+    .bottom-note { display: flex; align-items: center; justify-content: center; gap: 12px; margin: 34px 0 0; color: var(--muted); font: 11px/1.6 Arial, sans-serif; text-align: center; }
+    .bottom-note::before, .bottom-note::after { content: ""; width: 35px; height: 1px; background: #d7cbbb; }
+    footer { display: flex; justify-content: space-between; gap: 15px; margin-top: 28px; padding: 18px 2px 0; border-top: 1px solid rgba(190,178,160,.45); color: #938b80; font-size: 10px; letter-spacing: .1em; text-transform: uppercase; }
+    @media (max-width: 800px) { .template-grid { grid-template-columns: 1fr 1fr; } .template-card:last-child { grid-column: 1 / -1; min-height: 285px; } }
+    @media (max-width: 560px) {
+      .page-shell { width: min(100% - 24px, 440px); padding-top: 16px; }
+      .top-note { display: none; }
+      .hero { min-height: 300px; padding: 48px 20px; border-radius: 19px; }
+      .hero::before { left: -10%; top: 5%; font-size: 90px; }
+      .hero::after { right: -8%; bottom: 3%; font-size: 105px; }
+      .hero-copy { font-size: 13px; }
+      .section-heading { display: block; margin-top: 37px; }
+      .section-hint { margin-top: 8px; }
+      .template-grid { grid-template-columns: 1fr; gap: 13px; }
+      .template-card, .template-card:last-child { grid-column: auto; min-height: 0; padding: 20px; }
+      .artwork { height: 95px; margin: 16px 0; }
+      .card-description { min-height: 0; }
+      footer { flex-direction: column; align-items: center; text-align: center; }
+    }
+    @media (prefers-reduced-motion: reduce) { *, *::before, *::after { scroll-behavior: auto !important; transition: none !important; } }
+  </style>
+</head>
+<body>
+  <div class="page-shell">
+    <header class="topbar">
+      <div class="brand"><span class="brand-mark" aria-hidden="true">M</span><span>Wedding Invitation Studio</span></div>
+      <div class="top-note">A collection of celebrations</div>
+    </header>
+
+    <main>
+      <section class="hero" aria-labelledby="page-title">
+        <div>
+          <div class="ornament">The Wedding Collection</div>
+          <h1 id="page-title">A beautiful beginning,<br><span>designed for you.</span></h1>
+          <p class="hero-copy">Every celebration has its own traditions, details and story. Explore our wedding invitation samples and find a style that feels just right.</p>
+          <div class="hero-flourish" aria-hidden="true">❧ ✧ ❧</div>
+        </div>
+      </section>
+
+      <section aria-labelledby="templates-title">
+        <div class="section-heading">
+          <div>
+            <p class="section-kicker">Explore the designs</p>
+            <h2 id="templates-title">Choose your celebration</h2>
+          </div>
+          <p class="section-hint">Select a collection to view its sample invite.</p>
+        </div>
+
+        <nav class="template-grid" aria-label="Wedding invitation sample templates">
+          <article class="template-card hindu">
+            <div class="card-top"><span class="card-number">COLLECTION 01</span><span class="card-tag">Traditional</span></div>
+            <div class="artwork" aria-hidden="true"><span class="artwork-symbol">ॐ</span></div>
+            <h3 class="card-title">Hindu Wedding</h3>
+            <p class="card-description">A graceful invitation inspired by traditional wedding rituals and timeless details.</p>
+            <a class="open-link" href="https://www.happywrap.online/wed/hindu-wedding-invitation.html"><span>View Sample Template</span><span aria-hidden="true">↗</span></a>
+          </article>
+
+          <article class="template-card islamic">
+            <div class="card-top"><span class="card-number">COLLECTION 02</span><span class="card-tag">Elegant</span></div>
+            <div class="artwork" aria-hidden="true"><span class="artwork-symbol">☪</span></div>
+            <h3 class="card-title">Islamic Wedding</h3>
+            <p class="card-description">An elegant invitation with a refined look inspired by Islamic art and ornament.</p>
+            <a class="open-link" href="https://www.happywrap.online/wed/islamic-wedding-invitation.html"><span>View Sample Template</span><span aria-hidden="true">↗</span></a>
+          </article>
+
+          <article class="template-card christian">
+            <div class="card-top"><span class="card-number">COLLECTION 03</span><span class="card-tag">Classic</span></div>
+            <div class="artwork" aria-hidden="true"><span class="artwork-symbol">✝</span></div>
+            <h3 class="card-title">Christian Wedding</h3>
+            <p class="card-description">A romantic invitation style with classic details for a meaningful celebration.</p>
+            <a class="open-link" href="https://www.happywrap.online/wed/christian-wedding-invitation.html"><span>View Sample Template</span><span aria-hidden="true">↗</span></a>
+          </article>
+        </nav>
+      </section>
+
+      <p class="bottom-note">Made to celebrate your once-in-a-lifetime moments</p>
+    </main>
+
+    <footer><span>Wedding Invitation Studio</span><span>Three traditions · One beautiful beginning</span></footer>
+  </div>
+</body>
+</html>
