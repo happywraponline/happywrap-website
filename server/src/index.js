@@ -280,9 +280,7 @@ app.post("/api/uploads/signature", (request, response) => {
   const params = {
     timestamp,
     folder: parsed.data.folder,
-    type: "authenticated",
-    allowed_formats: "jpg,png,heic,heif",
-    max_file_size: "10485760"
+    type: "authenticated"
   };
   const signature = cloudinary.utils.api_sign_request(
     params,
@@ -293,8 +291,6 @@ app.post("/api/uploads/signature", (request, response) => {
     signature,
     folder: params.folder,
     type: params.type,
-    allowedFormats: params.allowed_formats,
-    maxFileSize: params.max_file_size,
     cloudName: process.env.CLOUDINARY_CLOUD_NAME,
     apiKey: process.env.CLOUDINARY_API_KEY
   });
@@ -466,20 +462,13 @@ app.post("/api/admin/upload/signature", requireAdmin, requireCsrf, (request, res
 
   const timestamp = Math.floor(Date.now() / 1000);
   const signature = cloudinary.utils.api_sign_request(
-    {
-      timestamp,
-      folder: parsed.data.folder,
-      allowed_formats: "jpg,png",
-      max_file_size: "10485760"
-    },
+    { timestamp, folder: parsed.data.folder },
     process.env.CLOUDINARY_API_SECRET
   );
   response.json({
     timestamp,
     signature,
     folder: parsed.data.folder,
-    allowedFormats: "jpg,png",
-    maxFileSize: "10485760",
     cloudName: process.env.CLOUDINARY_CLOUD_NAME,
     apiKey: process.env.CLOUDINARY_API_KEY
   });

@@ -188,8 +188,6 @@ export default function CreatePage() {
       form.append("signature", signature.signature);
       form.append("folder", signature.folder);
       form.append("type", signature.type);
-      form.append("allowed_formats", signature.allowedFormats);
-      form.append("max_file_size", signature.maxFileSize);
 
       const uploadResponse = await fetch(`https://api.cloudinary.com/v1_1/${signature.cloudName}/image/upload`, {
         method: "POST",
