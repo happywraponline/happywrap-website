@@ -1,156 +1,300 @@
 import { useEffect, useRef, useState } from "react";
+import { useCart } from "../CartContext";
 
-const sizeOptions = [
-  { name: "Square 5 × 5 cm", width: 1500, height: 1500 },
-  { name: "Rectangle 7.5 × 5 cm", width: 2250, height: 1500 },
-  { name: "Square 7.5 × 7.5 cm", width: 2250, height: 2250 }
+const SIZE_OPTIONS = [
+  { id: "SQUARE_50", name: "Square 50 × 50 mm", badge: "SQUARE PHOTO MAGNETS", width: 1181, height: 1181 },
+  { id: "RECTANGLE_63_89", name: "Rectangle 63.5 × 89 mm", badge: "RECTANGLE PHOTO MAGNETS", width: 1500, height: 2102 }
 ];
 
-export default function CreatePage() {
-  const canvasRef = useRef(null);
-  const [source, setSource] = useState(null);
-  const [sourceName, setSourceName] = useState("");
-  const [sourceSize, setSourceSize] = useState(null);
-  const [zoom, setZoom] = useState(1);
-  const [rotation, setRotation] = useState(0);
-  const [shape, setShape] = useState("square");
-  const [sizeIndex, setSizeIndex] = useState(0);
-  const [caption, setCaption] = useState("");
-  const [error, setError] = useState("");
-  const [status, setStatus] = useState("");
+function makeId() {
+  return globalThis.crypto?.randomUUID?.() || `${Date.now()}-${Math.random()}`;
+}
 
-  useEffect(() => {
-    const canvas = canvasRef.current;
-    if (!canvas) return;
-    const context = canvas.getContext("2d");
-    const size = sizeOptions[sizeIndex];
-    const previewWidth = 600;
-    const previewHeight = Math.round(previewWidth * size.height / size.width);
-    canvas.width = previewWidth;
-    canvas.height = previewHeight;
-    context.clearRect(0, 0, previewWidth, previewHeight);
-    context.fillStyle = "#fffaf5";
-    context.fillRect(0, 0, previewWidth, previewHeight);
-
-    context.save();
-    if (shape === "circle") {
-      context.beginPath();
-      context.arc(previewWidth / 2, previewHeight / 2, Math.min(previewWidth, previewHeight) / 2 - 4, 0, Math.PI * 2);
-      context.clip();
-    } else if (shape === "arch") {
-      context.beginPath();
-      context.moveTo(4, previewHeight - 4);
-      context.lineTo(4, previewHeight * 0.38);
-      context.quadraticCurveTo(previewWidth / 2, -previewHeight * 0.12, previewWidth - 4, previewHeight * 0.38);
-      context.lineTo(previewWidth - 4, previewHeight - 4);
-      context.closePath();
-      context.clip();
-    }
-
-    if (source) {
-      context.translate(previewWidth / 2, previewHeight / 2);
-      context.rotate(rotation * Math.PI / 180);
-      const coverScale = Math.max(previewWidth / source.naturalWidth, previewHeight / source.naturalHeight) * zoom;
-      const drawWidth = source.naturalWidth * coverScale;
-      const drawHeight = source.naturalHeight * coverScale;
-      context.drawImage(source, -drawWidth / 2, -drawHeight / 2, drawWidth, drawHeight);
-      context.rotate(-rotation * Math.PI / 180);
-      context.translate(-previewWidth / 2, -previewHeight / 2);
-    } else {
-      context.fillStyle = "#bde2dc";
-      context.fillRect(0, 0, previewWidth, previewHeight);
-      context.fillStyle = "#342b29";
-      context.font = "900 38px Nunito, sans-serif";
-      context.textAlign = "center";
-      context.fillText("Add your photo", previewWidth / 2, previewHeight / 2);
-    }
-    context.restore();
-
-    if (caption.trim()) {
-      context.save();
-      context.fillStyle = "rgba(52,43,41,.78)";
-      context.font = "700 26px DM Sans, sans-serif";
-      context.textAlign = "center";
-      context.fillText(caption.trim().slice(0, 40), previewWidth / 2, previewHeight - 24);
-      context.restore();
-    }
-  }, [source, zoom, rotation, shape, sizeIndex, caption]);
-
-  function handleFile(event) {
-    const file = event.target.files?.[0];
-    setError("");
-    setStatus("");
-    if (!file) return;
-    if (!["image/jpeg", "image/png", "image/heic", "image/heif"].includes(file.type) && !/\.(heic|heif)$/i.test(file.name)) {
-      setError("Please choose a JPG, PNG, HEIC or HEIF photo.");
-      return;
-    }
-    if (file.size > 10 * 1024 * 1024) {
-      setError("The photo is larger than 10 MB.");
-      return;
-    }
-
-    const url = URL.createObjectURL(file);
-    const image = new Image();
-    image.onload = () => {
-      setSource(image);
-      setSourceName(file.name);
-      setSourceSize({ width: image.naturalWidth, height: image.naturalHeight });
-      setZoom(1);
-      setRotation(0);
-      URL.revokeObjectURL(url);
-    };
-    image.onerror = () => {
-      setError("This HEIC/HEIF photo could not be previewed by the browser. Please choose a JPG or PNG copy.");
-      URL.revokeObjectURL(url);
-    };
-    image.src = url;
+async function decodePhoto(file) {
+  let sourceFile = file;
+  if (/\.hei(c|f)$/i.test(file.name) || file.type === "image/heic" || file.type === "image/heif") {
+    const { default: heic2any } = await import("heic2any");
+    const converted = await heic2any({ blob: file, toType: "image/jpeg", quality: 0.92 });
+    sourceFile = Array.isArray(converted) ? converted[0] : converted;
   }
 
-  const selectedSize = sizeOptions[sizeIndex];
-  const printWidthCm = selectedSize.width === 2250 ? 7.5 : 5;
-  const printHeightCm = selectedSize.height === 1500 ? 5 : 7.5;
-  const longestSourceSide = sourceSize ? Math.max(sourceSize.width, sourceSize.height) : 0;
-  const lowResolution = sourceSize && longestSourceSide / 300 * 2.54 < Math.max(printWidthCm, printHeightCm);
+  if ("createImageBitmap" in window) {
+    try {
+      const bitmap = await createImageBitmap(sourceFile, { imageOrientation: "from-image" });
+      return { image: bitmap, width: bitmap.width, height: bitmap.height, blob: sourceFile };
+    } catch {
+      // Fall through to HTMLImageElement for browsers that do not support createImageBitmap options.
+    }
+  }
 
-  async function exportBlob() {
+  const url = URL.createObjectURL(sourceFile);
+  const image = await new Promise((resolve, reject) => {
+    const element = new Image();
+    element.onload = () => resolve(element);
+    element.onerror = reject;
+    element.src = url;
+  });
+  URL.revokeObjectURL(url);
+  return { image, width: image.naturalWidth, height: image.naturalHeight, blob: sourceFile };
+}
+
+function clamp(value, min, max) {
+  return Math.min(max, Math.max(min, value));
+}
+
+function drawCroppedPhoto(context, photo, frameWidth, frameHeight) {
+  const crop = photo.crop || { x: 0, y: 0, zoom: 1, rotation: 0 };
+  const scaledWidth = photo.width * crop.zoom;
+  const scaledHeight = photo.height * crop.zoom;
+  const angle = crop.rotation * Math.PI / 180;
+  const cos = Math.abs(Math.cos(angle));
+  const sin = Math.abs(Math.sin(angle));
+  const coverScale = Math.max(
+    (frameWidth + 2 * frameHeight * sin) / photo.width,
+    (frameHeight + 2 * frameWidth * sin) / photo.height
+  ) * crop.zoom;
+  const drawWidth = photo.width * coverScale;
+  const drawHeight = photo.height * coverScale;
+  const rotatedWidth = drawWidth * cos + drawHeight * sin;
+  const rotatedHeight = drawHeight * cos + drawWidth * sin;
+  const maxX = Math.max(0, (rotatedWidth - frameWidth) / 2);
+  const maxY = Math.max(0, (rotatedHeight - frameHeight) / 2);
+  const x = clamp(crop.x, -1, 1) * maxX;
+  const y = clamp(crop.y, -1, 1) * maxY;
+
+  context.save();
+  context.translate(frameWidth / 2 + x, frameHeight / 2 + y);
+  context.rotate(angle);
+  context.drawImage(photo.image, -drawWidth / 2, -drawHeight / 2, drawWidth, drawHeight);
+  context.restore();
+}
+
+export default function CreatePage() {
+  const { addItem } = useCart();
+  const dialogRef = useRef(null);
+  const frameRef = useRef(null);
+  const dragRef = useRef(null);
+  const [sizeId, setSizeId] = useState("SQUARE_50");
+  const [photos, setPhotos] = useState([]);
+  const [bundles, setBundles] = useState([]);
+  const [bundleId, setBundleId] = useState("");
+  const [showAllBundles, setShowAllBundles] = useState(false);
+  const [notes, setNotes] = useState("");
+  const [cropPhotoId, setCropPhotoId] = useState(null);
+  const [cropDraft, setCropDraft] = useState(null);
+  const [removeDialogOpen, setRemoveDialogOpen] = useState(false);
+  const [pendingBundle, setPendingBundle] = useState(null);
+  const [selectedRemoveIds, setSelectedRemoveIds] = useState([]);
+  const [error, setError] = useState("");
+  const [status, setStatus] = useState("");
+  const [uploading, setUploading] = useState(false);
+  const [dragActive, setDragActive] = useState(false);
+
+  const size = SIZE_OPTIONS.find((option) => option.id === sizeId);
+  const selectedBundle = bundles.find((bundle) => bundle.id === bundleId);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    async function loadBundles() {
+      setError("");
+      try {
+        const response = await fetch(`/api/magnet-bundles?size=${encodeURIComponent(sizeId)}`, {
+          signal: controller.signal
+        });
+        const text = await response.text();
+        const data = text ? JSON.parse(text) : {};
+        if (!response.ok) throw new Error(data.error || "Could not load bundles.");
+        setBundles(data.bundles || []);
+        setBundleId((current) => {
+          if (current && data.bundles?.some((bundle) => bundle.id === current)) return current;
+          return data.bundles?.[0]?.id || "";
+        });
+      } catch (requestError) {
+        if (requestError.name !== "AbortError") setError(requestError.message);
+      }
+    }
+    loadBundles();
+    return () => controller.abort();
+  }, [sizeId]);
+
+  function defaultCrop() {
+    return { x: 0, y: 0, zoom: 1, rotation: 0 };
+  }
+
+  async function addFiles(fileList) {
+    const incoming = Array.from(fileList || []);
+    setError("");
+    for (const file of incoming) {
+      if (!/\.(jpe?g|png|hei(c|f))$/i.test(file.name) && !["image/jpeg", "image/png", "image/heic", "image/heif"].includes(file.type)) {
+        setError("Please choose JPG, PNG, HEIC or HEIF photos.");
+        continue;
+      }
+      if (file.size > 30 * 1024 * 1024) {
+        setError("A source photo is larger than 30 MB.");
+        continue;
+      }
+      try {
+        const decoded = await decodePhoto(file);
+        setPhotos((current) => [...current, {
+          id: makeId(),
+          name: file.name,
+          image: decoded.image,
+          width: decoded.width,
+          height: decoded.height,
+          crop: defaultCrop(),
+          uploadId: null,
+          uploadStatus: "Ready",
+          ready: true
+        }]);
+      } catch {
+        setError("A HEIC photo could not be decoded. Please use a JPG or PNG copy.");
+      }
+    }
+  }
+
+  function changeSize(nextSizeId) {
+    if (nextSizeId === sizeId) return;
+    setSizeId(nextSizeId);
+    setPhotos((current) => current.map((photo) => ({ ...photo, crop: defaultCrop(), uploadId: null, uploadStatus: "Ready" })));
+  }
+
+  function duplicateRemaining() {
+    if (!selectedBundle || photos.length >= selectedBundle.pieces) return;
+    if (photos.length === 0) {
+      setError("Add at least one photo before filling duplicates.");
+      return;
+    }
+    setPhotos((current) => {
+      const next = [...current];
+      let sourceIndex = 0;
+      while (next.length < selectedBundle.pieces) {
+        const source = current[sourceIndex % current.length];
+        next.push({
+          ...source,
+          id: makeId(),
+          name: `${source.name} duplicate`,
+          crop: { ...source.crop },
+          uploadId: null,
+          uploadStatus: "Ready"
+        });
+        sourceIndex += 1;
+      }
+      return next;
+    });
+  }
+
+  function chooseBundle(nextBundleId) {
+    const nextBundle = bundles.find((bundle) => bundle.id === nextBundleId);
+    if (!nextBundle) return;
+    if (nextBundle.pieces < photos.length) {
+      setPendingBundle(nextBundle);
+      setSelectedRemoveIds([]);
+      setRemoveDialogOpen(true);
+      return;
+    }
+    setBundleId(nextBundleId);
+  }
+
+  function confirmRemovePhotos() {
+    if (!pendingBundle) return;
+    const keepCount = photos.length - selectedRemoveIds.length;
+    if (keepCount > pendingBundle.pieces) {
+      setError(`Remove ${keepCount - pendingBundle.pieces} more photo(s).`);
+      return;
+    }
+    setPhotos((current) => current.filter((photo) => !selectedRemoveIds.includes(photo.id)));
+    setBundleId(pendingBundle.id);
+    setRemoveDialogOpen(false);
+    setPendingBundle(null);
+  }
+
+  function openCrop(photo) {
+    setCropPhotoId(photo.id);
+    setCropDraft({ ...photo.crop });
+    requestAnimationFrame(() => dialogRef.current?.showModal());
+  }
+
+  function closeCrop() {
+    dialogRef.current?.close();
+    setCropPhotoId(null);
+    setCropDraft(null);
+  }
+
+  function saveCrop() {
+    setPhotos((current) => current.map((photo) => (
+      photo.id === cropPhotoId
+        ? { ...photo, crop: { ...cropDraft }, uploadId: null, uploadStatus: "Ready" }
+        : photo
+    )));
+    closeCrop();
+  }
+
+  function removePhoto(photoId) {
+    setPhotos((current) => current.filter((photo) => photo.id !== photoId));
+  }
+
+  useEffect(() => {
+    if (!cropPhotoId || !cropDraft) return;
+    const dialog = dialogRef.current;
+    const handleKey = (event) => {
+      if (event.key !== "ArrowLeft" && event.key !== "ArrowRight" && event.key !== "ArrowUp" && event.key !== "ArrowDown") return;
+      event.preventDefault();
+      const step = event.shiftKey ? 0.1 : 0.02;
+      setCropDraft((current) => ({
+        ...current,
+        x: clamp(current.x + (event.key === "ArrowLeft" ? -step : event.key === "ArrowRight" ? step : 0), -1, 1),
+        y: clamp(current.y + (event.key === "ArrowUp" ? -step : event.key === "ArrowDown" ? step : 0), -1, 1)
+      }));
+    };
+    dialog?.addEventListener("keydown", handleKey);
+    return () => dialog?.removeEventListener("keydown", handleKey);
+  }, [cropPhotoId, cropDraft]);
+
+  useEffect(() => {
+    if (!frameRef.current || !cropPhotoId || !cropDraft) return;
+    const canvas = frameRef.current;
+    const context = canvas.getContext("2d");
+    const photo = photos.find((item) => item.id === cropPhotoId);
+    if (!photo) return;
+    const frameWidth = size.id === "SQUARE_50" ? 600 : 510;
+    const frameHeight = size.id === "SQUARE_50" ? 600 : 714;
+    canvas.width = frameWidth;
+    canvas.height = frameHeight;
+    context.fillStyle = "#fffaf5";
+    context.fillRect(0, 0, frameWidth, frameHeight);
+    drawCroppedPhoto(context, { ...photo, crop: cropDraft }, frameWidth, frameHeight);
+  }, [cropPhotoId, cropDraft, photos, size]);
+
+  function startPointer(event) {
+    if (!cropPhotoId) return;
+    dragRef.current = { x: event.clientX, y: event.clientY };
+    event.currentTarget.setPointerCapture?.(event.pointerId);
+  }
+
+  function movePointer(event) {
+    if (!dragRef.current || !cropDraft) return;
+    const dx = event.clientX - dragRef.current.x;
+    const dy = event.clientY - dragRef.current.y;
+    dragRef.current = { x: event.clientX, y: event.clientY };
+    setCropDraft((current) => ({
+      ...current,
+      x: clamp(current.x + dx / 300, -1, 1),
+      y: clamp(current.y + dy / 300, -1, 1)
+    }));
+  }
+
+  function stopPointer() {
+    dragRef.current = null;
+  }
+
+  async function exportPhoto(photo) {
     const canvas = document.createElement("canvas");
-    const size = sizeOptions[sizeIndex];
     canvas.width = size.width;
     canvas.height = size.height;
     const context = canvas.getContext("2d");
     context.fillStyle = "#fffaf5";
     context.fillRect(0, 0, canvas.width, canvas.height);
-
-    context.save();
-    if (shape === "circle") {
-      context.beginPath();
-      context.arc(canvas.width / 2, canvas.height / 2, Math.min(canvas.width, canvas.height) / 2 - 10, 0, Math.PI * 2);
-      context.clip();
-    } else if (shape === "arch") {
-      context.beginPath();
-      context.moveTo(10, canvas.height - 10);
-      context.lineTo(10, canvas.height * 0.38);
-      context.quadraticCurveTo(canvas.width / 2, -canvas.height * 0.12, canvas.width - 10, canvas.height * 0.38);
-      context.lineTo(canvas.width - 10, canvas.height - 10);
-      context.closePath();
-      context.clip();
-    }
-
-    if (source) {
-      context.translate(canvas.width / 2, canvas.height / 2);
-      context.rotate(rotation * Math.PI / 180);
-      const coverScale = Math.max(canvas.width / source.naturalWidth, canvas.height / source.naturalHeight) * zoom;
-      context.drawImage(source, -source.naturalWidth * coverScale / 2, -source.naturalHeight * coverScale / 2, source.naturalWidth * coverScale, source.naturalHeight * coverScale);
-    }
-    context.restore();
-
-    if (caption.trim()) {
-      context.fillStyle = "rgba(52,43,41,.78)";
-      context.font = `${Math.round(canvas.height * 0.04)}px DM Sans, sans-serif`;
-      context.textAlign = "center";
-      context.fillText(caption.trim().slice(0, 40), canvas.width / 2, canvas.height - canvas.height * 0.04);
-    }
+    drawCroppedPhoto(context, photo, canvas.width, canvas.height);
 
     let quality = 0.92;
     let blob = await new Promise((resolve) => canvas.toBlob(resolve, "image/jpeg", quality));
@@ -161,109 +305,304 @@ export default function CreatePage() {
     return blob;
   }
 
-  async function uploadAndAdd() {
+  async function uploadPhoto(photo) {
+    const blob = await exportPhoto(photo);
+    if (!blob) throw new Error("Could not export the photo.");
+    if (blob.size > 10 * 1024 * 1024) throw new Error("The cropped photo is still above 10 MB.");
+
+    const signatureResponse = await fetch("/api/uploads/signature", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ folder: "happywrap/customer-photos" })
+    });
+    const signature = await signatureResponse.json();
+    if (!signatureResponse.ok) throw new Error(signature.error || "Photo upload is unavailable.");
+
+    const form = new FormData();
+    form.append("file", blob, `${photo.id}.jpg`);
+    form.append("timestamp", String(signature.timestamp));
+    form.append("api_key", signature.apiKey);
+    form.append("signature", signature.signature);
+    form.append("folder", signature.folder);
+    form.append("type", signature.type);
+
+    const uploadResponse = await fetch(`https://api.cloudinary.com/v1_1/${signature.cloudName}/image/upload`, {
+      method: "POST",
+      body: form
+    });
+    const upload = await uploadResponse.json();
+    if (!uploadResponse.ok) throw new Error(upload.error?.message || "Photo upload failed.");
+
+    const registerResponse = await fetch("/api/uploads/register", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ publicId: upload.public_id })
+    });
+    const registration = await registerResponse.json();
+    if (!registerResponse.ok) throw new Error(registration.error || "Could not register the photo.");
+    return registration.uploadId;
+  }
+
+  async function addToCart() {
     setError("");
     setStatus("");
-    if (!source) {
-      setError("Choose a photo first.");
+    if (!selectedBundle) {
+      setError("Choose a bundle.");
       return;
     }
+    if (photos.length !== selectedBundle.pieces) {
+      setError(`Add exactly ${selectedBundle.pieces} photos.`);
+      return;
+    }
+    if (selectedBundle.price <= 0) {
+      setError("This bundle is not available for purchase yet.");
+      return;
+    }
+
+    setUploading(true);
+    const uploadIds = [];
+    const updated = [...photos];
     try {
-      setStatus("Preparing your magnet…");
-      const blob = await exportBlob();
-      if (!blob) throw new Error("Could not export the magnet preview.");
+      for (let index = 0; index < updated.length; index += 1) {
+        if (updated[index].uploadId) {
+          uploadIds.push(updated[index].uploadId);
+          continue;
+        }
+        setStatus(`Uploading photo ${index + 1} of ${updated.length}…`);
+        try {
+          const uploadId = await uploadPhoto(updated[index]);
+          updated[index] = { ...updated[index], uploadId, uploadStatus: "Ready" };
+          uploadIds.push(uploadId);
+        } catch (photoError) {
+          updated[index] = { ...updated[index], uploadStatus: "Failed" };
+          setPhotos([...updated]);
+          setError(`Photo ${index + 1} failed: ${photoError.message}. You can retry it.`);
+          setUploading(false);
+          return;
+        }
+      }
 
-      const signatureResponse = await fetch("/api/uploads/signature", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ folder: "happywrap/customer-photos" })
-      });
-      const signature = await signatureResponse.json();
-      if (!signatureResponse.ok) throw new Error(signature.error || "Photo upload is unavailable.");
-
-      const form = new FormData();
-      form.append("file", blob, "happywrap-magnet.jpg");
-      form.append("timestamp", String(signature.timestamp));
-      form.append("api_key", signature.apiKey);
-      form.append("signature", signature.signature);
-      form.append("folder", signature.folder);
-      form.append("type", signature.type);
-
-      const uploadResponse = await fetch(`https://api.cloudinary.com/v1_1/${signature.cloudName}/image/upload`, {
-        method: "POST",
-        body: form
-      });
-      const upload = await uploadResponse.json();
-      if (!uploadResponse.ok) throw new Error(upload.error?.message || "Photo upload failed.");
-
-      await fetch("/api/uploads/register", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ publicId: upload.public_id })
-      });
-
-      const cart = JSON.parse(localStorage.getItem("happywrap_cart") || "[]");
-      cart.push({
-        key: JSON.stringify(["custom-magnet", upload.public_id]),
-        productId: null,
-        name: "Custom fridge magnet",
-        slug: "create-your-magnet",
-        price: 0,
+      addItem({
+        key: `magnet-bundle:${sizeId}:${selectedBundle.id}:${uploadIds.join("-")}`,
+        bundleId: selectedBundle.id,
+        uploadIds,
+        name: `Custom ${size.name} bundle`,
         quantity: 1,
-        options: { size: selectedSize.name, shape, caption: caption.trim() },
-        photoPublicId: upload.public_id
+        price: selectedBundle.price,
+        shippingFee: selectedBundle.shippingFee,
+        options: { size: size.name, pieces: selectedBundle.pieces, notes: notes.trim() }
       });
-      localStorage.setItem("happywrap_cart", JSON.stringify(cart));
-      setStatus("Your custom magnet was uploaded and added to the cart.");
-    } catch (requestError) {
-      setError(requestError.message);
-      setStatus("");
+      setPhotos(updated);
+      setStatus("Bundle uploaded and added to the cart.");
+    } finally {
+      setUploading(false);
     }
   }
 
+  const remaining = selectedBundle ? selectedBundle.pieces - photos.length : 0;
+  const visibleBundles = showAllBundles ? bundles : bundles.slice(0, 6);
+  const cropPhoto = photos.find((photo) => photo.id === cropPhotoId);
+  const lowResolution = cropPhoto && Math.min(cropPhoto.width, cropPhoto.height) < (size.id === "SQUARE_50" ? 1181 : 1500);
+
   return (
-    <main className="create-page">
-      <section className="create-heading" aria-labelledby="create-page-title">
-        <p className="eyebrow">Create your own</p>
-        <h1 id="create-page-title">Make a magnet<br />with <em>your moment.</em></h1>
+    <main className="create-page bundle-create">
+      <section className="create-heading bundle-heading">
+        <p className="eyebrow">Create Your Own Magnets</p>
+        <h1>{size.badge}</h1>
       </section>
 
-      <section className="create-builder">
-        <div className="preview-column">
-          <div className="preview-frame">
-            <canvas ref={canvasRef} aria-label="Live magnet preview"></canvas>
+      <div className="bundle-size-switch" role="radiogroup" aria-label="Magnet size">
+        {SIZE_OPTIONS.map((option) => (
+          <button
+            type="button"
+            role="radio"
+            aria-checked={sizeId === option.id}
+            className={sizeId === option.id ? "active" : ""}
+            key={option.id}
+            onClick={() => changeSize(option.id)}
+          >
+            {option.name}
+          </button>
+        ))}
+      </div>
+
+      <section className="bundle-layout">
+        <div className="upload-column">
+          <div
+            className={dragActive ? "photo-dropzone active" : "photo-dropzone"}
+            onDragEnter={(event) => { event.preventDefault(); setDragActive(true); }}
+            onDragOver={(event) => event.preventDefault()}
+            onDragLeave={() => setDragActive(false)}
+            onDrop={(event) => {
+              event.preventDefault();
+              setDragActive(false);
+              addFiles(event.dataTransfer.files);
+            }}
+          >
+            <input
+              id="photo-upload"
+              type="file"
+              accept="image/jpeg,image/png,image/heic,image/heif,.heic,.heif"
+              multiple
+              onChange={(event) => addFiles(event.target.files)}
+            />
+            <label htmlFor="photo-upload">
+              <span className="upload-icon" aria-hidden="true">⇧</span>
+              <strong>Upload Photos</strong>
+              <small>Click or drag and drop · up to 30 MB each</small>
+            </label>
+            {selectedBundle && <b className="photo-counter">{photos.length}/{selectedBundle.pieces}</b>}
           </div>
-          {lowResolution && <p className="resolution-warning" role="status">This source may be too small to print well at the selected size.</p>}
-          <p className="privacy-note">Customer photos are retained for 60 days after delivery or cancellation. Expired photos can only be deleted when an admin uses the confirmed cleanup action in the admin panel.</p>
+          {remaining > 0 && photos.length > 0 && (
+            <button type="button" className="duplicate-button" onClick={duplicateRemaining}>
+              Fill remaining {remaining} with duplicates
+            </button>
+          )}
+
+          <div className="photo-slots" aria-label="Selected photos">
+            {photos.map((photo) => (
+              <article className="photo-slot" key={photo.id}>
+                <canvas
+                  className="photo-thumbnail"
+                  ref={(canvas) => {
+                    if (!canvas) return;
+                    const context = canvas.getContext("2d");
+                    canvas.width = 180;
+                    canvas.height = size.id === "SQUARE_50" ? 180 : 252;
+                    context.fillStyle = "#fffaf5";
+                    context.fillRect(0, 0, canvas.width, canvas.height);
+                    drawCroppedPhoto(context, photo, canvas.width, canvas.height);
+                  }}
+                />
+                {photo.ready && <span className="ready-mark">✓ Ready</span>}
+                {photo.uploadStatus === "Failed" && <span className="failed-mark">Failed</span>}
+                <div>
+                  <button type="button" onClick={() => openCrop(photo)}>Crop</button>
+                  <button type="button" onClick={() => removePhoto(photo.id)}>Remove</button>
+                </div>
+              </article>
+            ))}
+            {selectedBundle && Array.from({ length: Math.max(0, selectedBundle.pieces - photos.length) }).slice(0, 6).map((_, index) => (
+              <label className="empty-slot" htmlFor="photo-upload" key={`empty-${index}`}>
+                <span aria-hidden="true">+</span>
+              </label>
+            ))}
+          </div>
         </div>
 
-        <div className="builder-controls">
+        <aside className="bundle-sidebar">
+          <h2>Select your bundle</h2>
+          {bundles.length === 0 ? (
+            <p className="form-error">No bundles are available for this size yet.</p>
+          ) : (
+            <div className="bundle-options">
+              {visibleBundles.map((bundle) => (
+                <label className={bundleId === bundle.id ? "bundle-option active" : "bundle-option"} key={bundle.id}>
+                  <input
+                    type="radio"
+                    name="bundle"
+                    checked={bundleId === bundle.id}
+                    onChange={() => chooseBundle(bundle.id)}
+                  />
+                  <span>
+                    <strong>{bundle.pieces} photo bundle</strong>
+                    <small>{bundle.shippingFee === 0 ? "Free shipping" : `Shipping ₹${(bundle.shippingFee / 100).toFixed(0)}`}</small>
+                  </span>
+                  <b>₹{(bundle.price / 100).toFixed(0)}</b>
+                </label>
+              ))}
+              {bundles.length > 6 && (
+                <button type="button" className="show-more" onClick={() => setShowAllBundles((value) => !value)}>
+                  {showAllBundles ? "Show fewer packs" : `Show ${bundles.length - 6} more packs`}
+                </button>
+              )}
+            </div>
+          )}
+
+          <label className="special-instructions">
+            Special instructions
+            <textarea maxLength="500" value={notes} onChange={(event) => setNotes(event.target.value)} />
+            <small>{notes.length}/500</small>
+          </label>
+
           {error && <p className="form-error" role="alert">{error}</p>}
           {status && <p className="cart-message" role="status">{status}</p>}
-          <label className="file-control">Choose photo<input type="file" accept="image/jpeg,image/png,image/heic,image/heif,.heic,.heif" onChange={handleFile} /></label>
-          {sourceName && <p className="source-name">{sourceName}</p>}
 
-          <div className="control-group">
-            <span>Size</span>
-            <div className="choice-row">
-              {sizeOptions.map((size, index) => <button type="button" className={sizeIndex === index ? "active" : ""} key={size.name} onClick={() => setSizeIndex(index)}>{size.name}</button>)}
-            </div>
+          <div className="bundle-total">
+            <span>Total Price</span>
+            <strong>{selectedBundle?.price ? `₹${((selectedBundle.price + (selectedBundle.shippingFee || 0)) / 100).toFixed(0)}` : "—"}</strong>
+            <button
+              type="button"
+              className="button button-primary"
+              disabled={uploading || photos.length !== selectedBundle?.pieces || selectedBundle?.price <= 0}
+              onClick={addToCart}
+            >
+              {uploading ? "Uploading…" : "Add to cart"}
+            </button>
+            <small>Inclusive of GST is shown only when enabled.</small>
           </div>
-
-          <div className="control-group">
-            <span>Shape</span>
-            <div className="choice-row">
-              {["square", "circle", "arch"].map((option) => <button type="button" className={shape === option ? "active" : ""} key={option} onClick={() => setShape(option)}>{option}</button>)}
-            </div>
-          </div>
-
-          <label>Zoom<input type="range" min="1" max="3" step="0.05" value={zoom} onChange={(event) => setZoom(Number(event.target.value))} /></label>
-          <label>Rotate<input type="range" min="-180" max="180" step="1" value={rotation} onChange={(event) => setRotation(Number(event.target.value))} /></label>
-          <label>Short caption<input type="text" maxLength="40" value={caption} onChange={(event) => setCaption(event.target.value)} placeholder="Optional" /></label>
-
-          <button className="button button-primary upload-magnet" type="button" onClick={uploadAndAdd}>Upload &amp; add to cart <span aria-hidden="true">→</span></button>
-        </div>
+        </aside>
       </section>
+
+      <dialog ref={dialogRef} className="crop-dialog" onCancel={(event) => { event.preventDefault(); closeCrop(); }}>
+        {cropPhoto && cropDraft && (
+          <>
+            <div className="crop-header">
+              <div>
+                <p className="eyebrow">Crop photo</p>
+                <h2>{cropPhoto.name}</h2>
+              </div>
+              <button type="button" onClick={closeCrop} aria-label="Close crop dialog">×</button>
+            </div>
+            <div
+              className="crop-move-area"
+              onPointerDown={startPointer}
+              onPointerMove={movePointer}
+              onPointerUp={stopPointer}
+              onPointerCancel={stopPointer}
+            >
+              <canvas ref={frameRef} aria-label="Crop frame" />
+            </div>
+            {lowResolution && <p className="resolution-warning">Below 300 DPI for this selected size.</p>}
+            <div className="crop-controls">
+              <label>Move left/right<input type="range" min="-1" max="1" step="0.02" value={cropDraft.x} onChange={(event) => setCropDraft({ ...cropDraft, x: Number(event.target.value) })} /></label>
+              <label>Move up/down<input type="range" min="-1" max="1" step="0.02" value={cropDraft.y} onChange={(event) => setCropDraft({ ...cropDraft, y: Number(event.target.value) })} /></label>
+              <label>Zoom<input type="range" min="1" max="3" step="0.05" value={cropDraft.zoom} onChange={(event) => setCropDraft({ ...cropDraft, zoom: Number(event.target.value) })} /></label>
+              <label>Rotate<input type="range" min="-180" max="180" step="1" value={cropDraft.rotation} onChange={(event) => setCropDraft({ ...cropDraft, rotation: Number(event.target.value) })} /></label>
+            </div>
+            <div className="crop-actions">
+              <button type="button" className="text-link" onClick={() => setCropDraft(defaultCrop())}>Reset</button>
+              <button type="button" className="text-link" onClick={closeCrop}>Cancel</button>
+              <button type="button" className="button button-primary" onClick={saveCrop}>Save</button>
+            </div>
+          </>
+        )}
+      </dialog>
+
+      {removeDialogOpen && pendingBundle && (
+        <dialog open className="remove-dialog">
+          <h2>Choose photos to remove</h2>
+          <p>Keep only {pendingBundle.pieces} photo(s) for this bundle.</p>
+          <div className="remove-options">
+            {photos.map((photo) => (
+              <label key={photo.id}>
+                <input
+                  type="checkbox"
+                  checked={selectedRemoveIds.includes(photo.id)}
+                  onChange={(event) => setSelectedRemoveIds((current) => event.target.checked
+                    ? [...current, photo.id]
+                    : current.filter((id) => id !== photo.id))}
+                />
+                {photo.name}
+              </label>
+            ))}
+          </div>
+          <div className="crop-actions">
+            <button type="button" className="text-link" onClick={() => setRemoveDialogOpen(false)}>Cancel</button>
+            <button type="button" className="button button-primary" onClick={confirmRemovePhotos}>Remove selected</button>
+          </div>
+        </dialog>
+      )}
     </main>
   );
 }

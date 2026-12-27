@@ -1,55 +1,60 @@
 import { useEffect, useState } from "react";
-
-const api = "/api";
+import { NavLink, Route, Routes, useNavigate } from "react-router-dom";
 
 async function readJson(response) {
   const text = response.status === 204 ? "" : await response.text();
   let body = null;
-  if (text) {
-    try { body = JSON.parse(text); } catch { body = null; }
-  }
+  try { body = text ? JSON.parse(text) : null; } catch { body = null; }
   if (!response.ok) throw new Error(body?.error || "Request failed.");
   return body;
+}
+
+function Login({ onLogin }) {
+  const [form, setForm] = useState({ email: "", password: "" });
+  const [error, setError] = useState("");
+  async function submit(event) {
+    event.preventDefault();
+    setError("");
+    try {
+      const response = await fetch("/api/admin/login", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        credentials: "include",
+        body: JSON.stringify(form)
+      });
+      const data = await readJson(response);
+      onLogin(data);
+    } catch (requestError) {
+      setError(requestError.message);
+    }
+  }
+  return (
+    <main className="admin-login-page">
+      <form className="admin-login" onSubmit={submit}>
+        <p className="eyebrow">HappyWrap Admin</p>
+        <h1>Sign in</h1>
+        {error && <p className="form-error" role="alert">{error}</p>}
+        <label>Email<input type="email" autoComplete="email" value={form.email} onChange={(event) => setForm({ ...form, email: event.target.value })} required /></label>
+        <label>Password<input type="password" autoComplete="current-password" value={form.password} onChange={(event) => setForm({ ...form, password: event.target.value })} required /></label>
+        <button className="button button-primary" type="submit">Sign in</button>
+      </form>
+    </main>
+  );
 }
 
 export default function AdminPage() {
   const [user, setUser] = useState(null);
   const [csrfToken, setCsrfToken] = useState("");
-  const [categories, setCategories] = useState([]);
-  const [products, setProducts] = useState([]);
-  const [orders, setOrders] = useState([]);
-  const [enquiries, setEnquiries] = useState([]);
-  const [workshops, setWorkshops] = useState([]);
-  const [orderSearch, setOrderSearch] = useState("");
-  const [error, setError] = useState("");
   const [loading, setLoading] = useState(true);
-  const [login, setLogin] = useState({ email: "", password: "" });
-  const [category, setCategory] = useState({ name: "", slug: "" });
-  const [product, setProduct] = useState({
-    name: "",
-    slug: "",
-    description: "",
-    price: "",
-    stockMode: "MADE_TO_ORDER",
-    stock: "0",
-    needsPhoto: false,
-    active: true,
-    categoryId: ""
-  });
-  const [workshop, setWorkshop] = useState({
-    date: "",
-    venue: "",
-    seats: "10",
-    price: ""
-  });
+  const navigate = useNavigate();
 
-  async function apiRequest(path, options = {}) {
+  async function api(path, options = {}) {
     const headers = new Headers(options.headers || {});
     if (options.body) headers.set("Content-Type", "application/json");
     if (csrfToken && !["GET", "HEAD"].includes(options.method || "GET")) {
       headers.set("X-CSRF-Token", csrfToken);
     }
-    const response = await fetch(`${api}${path}`, {
+    const response = await fetch(`/api${path}`, {
       ...options,
       headers,
       credentials: "include"
@@ -57,377 +62,639 @@ export default function AdminPage() {
     return readJson(response);
   }
 
-  async function loadAdminData() {
+  async function loadSession() {
     setLoading(true);
-    setError("");
     try {
-      const me = await apiRequest("/admin/me");
+      const me = await api("/admin/me");
       setUser(me.user);
-      const csrf = await apiRequest("/admin/csrf");
+      const csrf = await api("/admin/csrf");
       setCsrfToken(csrf.csrfToken);
-      const [categoryData, productData] = await Promise.all([
-        apiRequest("/admin/categories"),
-        apiRequest("/admin/products")
-      ]);
-      setCategories(categoryData.categories);
-      setProducts(productData.products);
-      const orderData = await apiRequest("/admin/orders");
-      setOrders(orderData.orders);
-      const enquiryData = await apiRequest("/admin/enquiries");
-      setEnquiries(enquiryData.enquiries);
-      const workshopData = await apiRequest("/admin/workshops");
-      setWorkshops(workshopData.workshops);
-    } catch (requestError) {
+    } catch {
       setUser(null);
-      setError(requestError.message);
     } finally {
       setLoading(false);
     }
   }
 
   useEffect(() => {
-    loadAdminData();
+    loadSession();
   }, []);
 
-  async function handleLogin(event) {
-    event.preventDefault();
-    setError("");
-    setLoading(true);
-    try {
-      const result = await apiRequest("/admin/login", {
-        method: "POST",
-        body: JSON.stringify(login)
-      });
-      setUser(result.user);
-      setCsrfToken(result.csrfToken);
-      await loadAdminData();
-    } catch (requestError) {
-      setError(requestError.message);
-      setLoading(false);
-    }
+  async function handleLogin(data) {
+    setUser(data.user);
+    setCsrfToken(data.csrfToken);
   }
 
-  async function handleLogout() {
+  async function logout() {
     try {
-      await apiRequest("/admin/logout", { method: "POST" });
+      await api("/admin/logout", { method: "POST" });
+    } finally {
       setUser(null);
       setCsrfToken("");
-    } catch (requestError) {
-      setError(requestError.message);
+      navigate("/admin");
     }
   }
 
-  async function submitCategory(event) {
-    event.preventDefault();
-    setError("");
-    try {
-      const result = await apiRequest("/admin/categories", {
-        method: "POST",
-        body: JSON.stringify(category)
-      });
-      setCategories((items) => [...items, result.category].sort((a, b) => a.name.localeCompare(b.name)));
-      setCategory({ name: "", slug: "" });
-    } catch (requestError) {
-      setError(requestError.message);
-    }
-  }
+  if (loading) return <main className="admin-login-page"><p role="status">Loading admin…</p></main>;
+  if (!user) return <Login onLogin={handleLogin} />;
 
-  async function submitProduct(event) {
+  const links = [
+    ["Dashboard", "/admin"],
+    ["Orders", "/admin/orders"],
+    ["Products", "/admin/products"],
+    ["Categories", "/admin/categories"],
+    ["Magnet bundles", "/admin/bundles"],
+    ["Workshops", "/admin/workshops"],
+    ["Events", "/admin/events"],
+    ["Enquiries", "/admin/enquiries"],
+    ["Photos", "/admin/photos"]
+  ];
+
+  return (
+    <main className="admin-shell">
+      <aside className="admin-sidebar">
+        <NavLink className="admin-brand" to="/admin">HappyWrap</NavLink>
+        <nav aria-label="Admin navigation">
+          {links.map(([label, path]) => (
+            <NavLink key={path} to={path} end={path === "/admin"}>{label}</NavLink>
+          ))}
+        </nav>
+        <button type="button" onClick={logout}>Sign out</button>
+      </aside>
+      <section className="admin-content">
+        <Routes>
+          <Route index element={<Dashboard api={api} />} />
+          <Route path="orders" element={<Orders api={api} />} />
+          <Route path="products" element={<Products api={api} />} />
+          <Route path="categories" element={<Categories api={api} />} />
+          <Route path="bundles" element={<Bundles api={api} />} />
+          <Route path="workshops" element={<WorkshopsAdmin api={api} />} />
+          <Route path="events" element={<EventsAdmin api={api} />} />
+          <Route path="enquiries" element={<EnquiriesAdmin api={api} />} />
+          <Route path="photos" element={<Photos api={api} />} />
+        </Routes>
+      </section>
+    </main>
+  );
+}
+
+function PageHeader({ title, description }) {
+  return (
+    <header className="admin-page-header">
+      <div><p className="eyebrow">HappyWrap Admin</p><h1>{title}</h1></div>
+      {description && <p>{description}</p>}
+    </header>
+  );
+}
+
+function Dashboard({ api }) {
+  const [data, setData] = useState(null);
+  const [error, setError] = useState("");
+  useEffect(() => {
+    api("/admin/dashboard").then(setData).catch((requestError) => setError(requestError.message));
+  }, []);
+  if (error) return <PageState error={error} />;
+  if (!data) return <PageState loading />;
+  return (
+    <>
+      <PageHeader title="Dashboard" />
+      <div className="admin-stat-grid">
+        <article><span>New orders</span><strong>{data.newOrders}</strong></article>
+        <article><span>Paid orders</span><strong>{data.paidOrders}</strong></article>
+        <article><span>New enquiries</span><strong>{data.newEnquiries}</strong></article>
+        <article><span>Upcoming workshops</span><strong>{data.upcomingWorkshops}</strong></article>
+        <article><span>Low stock</span><strong>{data.lowStock}</strong></article>
+      </div>
+      <section className="admin-table-card">
+        <h2>Recent orders</h2>
+        {data.recentOrders?.length ? data.recentOrders.map((order) => (
+          <article key={order.id}><strong>{order.code}</strong><span>{order.name}</span><span>₹{(order.total / 100).toFixed(2)}</span></article>
+        )) : <p>No recent orders.</p>}
+      </section>
+    </>
+  );
+}
+
+function PageState({ loading, error }) {
+  if (loading) return <p className="state-message" role="status">Loading…</p>;
+  return <p className="form-error" role="alert">{error}</p>;
+}
+
+function Orders({ api }) {
+  const [orders, setOrders] = useState([]);
+  const [search, setSearch] = useState("");
+  const [error, setError] = useState("");
+  async function load() {
+    try {
+      const data = await api(`/admin/orders${search ? `?search=${encodeURIComponent(search)}` : ""}`);
+      setOrders(data.orders);
+    } catch (requestError) { setError(requestError.message); }
+  }
+  useEffect(() => { load(); }, []);
+  async function status(orderId, status) {
+    try {
+      await api(`/admin/orders/${orderId}/status`, { method: "PATCH", body: JSON.stringify({ status }) });
+      load();
+    } catch (requestError) { setError(requestError.message); }
+  }
+  return (
+    <>
+      <PageHeader title="Orders" />
+      {error && <p className="form-error" role="alert">{error}</p>}
+      <form className="admin-inline-form" onSubmit={(event) => { event.preventDefault(); load(); }}>
+        <label>Search<input value={search} onChange={(event) => setSearch(event.target.value)} /></label>
+        <button type="button" className="button button-primary" onClick={load}>Search</button>
+      </form>
+      <div className="admin-list">
+        {orders.map((order) => (
+          <article key={order.id}>
+            <div><strong>{order.code}</strong><p>{order.name} · {order.phone}</p><p>₹{(order.total / 100).toFixed(2)} · {order.paymentStatus}</p></div>
+            <label>Order status<select value={order.status} onChange={(event) => status(order.id, event.target.value)}>{["NEW","CONFIRMED","IN_PRODUCTION","SHIPPED","DELIVERED","CANCELLED"].map((item) => <option key={item}>{item}</option>)}</select></label>
+          </article>
+        ))}
+      </div>
+    </>
+  );
+}
+
+function Categories({ api }) {
+  const [items, setItems] = useState([]);
+  const [form, setForm] = useState({ name: "", sortOrder: "1", orderMode: "CART", active: true });
+  const [error, setError] = useState("");
+  async function load() {
+    try { setItems((await api("/admin/categories")).categories); } catch (requestError) { setError(requestError.message); }
+  }
+  useEffect(() => { load(); }, []);
+  async function submit(event) {
     event.preventDefault();
     setError("");
     try {
-      const result = await apiRequest("/admin/products", {
+      await api("/admin/categories", { method: "POST", body: JSON.stringify({
+        name: form.name,
+        sortOrder: Number(form.sortOrder),
+        orderMode: form.orderMode,
+        active: form.active
+      }) });
+      setForm({ name: "", sortOrder: "1", orderMode: "CART", active: true });
+      load();
+    } catch (requestError) { setError(requestError.message); }
+  }
+  async function update(item, patch) {
+    await api(`/admin/categories/${item.id}`, { method: "PATCH", body: JSON.stringify(patch) });
+    load();
+  }
+  return (
+    <>
+      <PageHeader title="Categories" />
+      {error && <p className="form-error" role="alert">{error}</p>}
+      <form className="admin-inline-form" onSubmit={submit}>
+        <label>Name<input value={form.name} onChange={(event) => setForm({ ...form, name: event.target.value })} required /></label>
+        <label>Order<input type="number" min="0" value={form.sortOrder} onChange={(event) => setForm({ ...form, sortOrder: event.target.value })} /></label>
+        <label>Order mode<select value={form.orderMode} onChange={(event) => setForm({ ...form, orderMode: event.target.value })}><option value="CART">CART</option><option value="WHATSAPP">WHATSAPP</option></select></label>
+        <button className="button button-primary" type="submit">Add category</button>
+      </form>
+      <div className="admin-list">
+        {items.map((item) => (
+          <article key={item.id}>
+            <div><strong>{item.name}</strong><p>{item.slug} · order {item.sortOrder} · {item.orderMode}</p></div>
+            <label>Active<select value={String(item.active)} onChange={(event) => update(item, { active: event.target.value === "true" })}><option value="true">Active</option><option value="false">Hidden</option></select></label>
+          </article>
+        ))}
+      </div>
+    </>
+  );
+}
+
+function Products({ api }) {
+  const [items, setItems] = useState([]);
+  const [categories, setCategories] = useState([]);
+  const [error, setError] = useState("");
+  const [form, setForm] = useState({
+    name: "", categoryId: "", description: "", price: "", stockMode: "MADE_TO_ORDER",
+    stock: "0", needsPhoto: false, magnetTheme: "", active: true
+  });
+  async function load() {
+    try {
+      const [products, categoryData] = await Promise.all([api("/admin/products"), api("/admin/categories")]);
+      setItems(products.products);
+      setCategories(categoryData.categories);
+    } catch (requestError) { setError(requestError.message); }
+  }
+  useEffect(() => { load(); }, []);
+  async function submit(event) {
+    event.preventDefault();
+    setError("");
+    try {
+      await api("/admin/products", {
         method: "POST",
         body: JSON.stringify({
-          ...product,
-          price: Number(product.price) * 100,
-          stock: Number(product.stock)
+          ...form,
+          price: Number(form.price) * 100,
+          stock: Number(form.stock),
+          magnetTheme: form.magnetTheme || null
         })
       });
-      setProducts((items) => [result.product, ...items]);
-      setProduct({
-        name: "",
-        slug: "",
-        description: "",
-        price: "",
-        stockMode: "MADE_TO_ORDER",
-        stock: "0",
-        needsPhoto: false,
-        active: true,
-        categoryId: ""
-      });
-    } catch (requestError) {
-      setError(requestError.message);
-    }
+      setForm({ name: "", categoryId: "", description: "", price: "", stockMode: "MADE_TO_ORDER", stock: "0", needsPhoto: false, magnetTheme: "", active: true });
+      load();
+    } catch (requestError) { setError(requestError.message); }
   }
-
-  async function deleteProduct(productId) {
-    setError("");
-    try {
-      await apiRequest(`/admin/products/${productId}`, { method: "DELETE" });
-      setProducts((items) => items.filter((item) => item.id !== productId));
-    } catch (requestError) {
-      setError(requestError.message);
-    }
+  async function hide(item) {
+    try { await api(`/admin/products/${item.id}`, { method: "DELETE" }); load(); } catch (requestError) { setError(requestError.message); }
   }
-
-  async function submitWorkshop(event) {
-    event.preventDefault();
-    setError("");
-    try {
-      const result = await apiRequest("/admin/workshops", {
-        method: "POST",
-        body: JSON.stringify({
-          date: new Date(workshop.date).toISOString(),
-          venue: workshop.venue,
-          seats: Number(workshop.seats),
-          price: Number(workshop.price) * 100,
-          active: true
-        })
-      });
-      setWorkshops((items) => [...items, result.workshop].sort((a, b) => new Date(a.date) - new Date(b.date)));
-      setWorkshop({ date: "", venue: "", seats: "10", price: "" });
-    } catch (requestError) {
-      setError(requestError.message);
-    }
-  }
-
   async function uploadImage(productId, file) {
     if (!file) return;
-    setError("");
     try {
-      const signature = await apiRequest("/admin/upload/signature", {
-        method: "POST",
-        body: JSON.stringify({ folder: "happywrap/products" })
-      });
-      const form = new FormData();
-      form.append("file", file);
-      form.append("timestamp", String(signature.timestamp));
-      form.append("api_key", signature.apiKey);
-      form.append("signature", signature.signature);
-      form.append("folder", signature.folder);
-
-      const uploadResponse = await fetch(`https://api.cloudinary.com/v1_1/${signature.cloudName}/image/upload`, {
-        method: "POST",
-        body: form
-      });
+      const signature = await api("/admin/upload/signature", { method: "POST", body: JSON.stringify({ folder: "happywrap/products" }) });
+      const formData = new FormData();
+      formData.append("file", file);
+      formData.append("timestamp", String(signature.timestamp));
+      formData.append("api_key", signature.apiKey);
+      formData.append("signature", signature.signature);
+      formData.append("folder", signature.folder);
+      const uploadResponse = await fetch(`https://api.cloudinary.com/v1_1/${signature.cloudName}/image/upload`, { method: "POST", body: formData });
       const upload = await uploadResponse.json();
-      if (!uploadResponse.ok) throw new Error(upload.error?.message || "Image upload failed.");
-
-      const image = await apiRequest(`/admin/products/${productId}/images`, {
-        method: "POST",
-        body: JSON.stringify({ publicId: upload.public_id, order: 0 })
-      });
-      setProducts((items) => items.map((item) => item.id === productId
-        ? { ...item, images: [...item.images, image.image] }
-        : item));
-    } catch (requestError) {
-      setError(requestError.message);
-    }
+      if (!uploadResponse.ok) throw new Error(upload.error?.message || "Upload failed.");
+      await api(`/admin/products/${productId}/images`, { method: "POST", body: JSON.stringify({ publicId: upload.public_id, order: 0 }) });
+      load();
+    } catch (requestError) { setError(requestError.message); }
   }
+  return (
+    <>
+      <PageHeader title="Products" />
+      {error && <p className="form-error" role="alert">{error}</p>}
+      <form className="admin-card admin-product-form" onSubmit={submit}>
+        <label>Name<input value={form.name} onChange={(event) => setForm({ ...form, name: event.target.value })} required /></label>
+        <label>Category<select value={form.categoryId} onChange={(event) => setForm({ ...form, categoryId: event.target.value })} required><option value="">Select category</option>{categories.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}</select></label>
+        <label>Description<textarea value={form.description} onChange={(event) => setForm({ ...form, description: event.target.value })} /></label>
+        <label>Price in INR<input type="number" min="0" value={form.price} onChange={(event) => setForm({ ...form, price: event.target.value })} required /></label>
+        <label>Availability<select value={form.stockMode} onChange={(event) => setForm({ ...form, stockMode: event.target.value })}><option value="MADE_TO_ORDER">Made to order</option><option value="IN_STOCK">In stock</option></select></label>
+        <label>Stock<input type="number" min="0" value={form.stock} onChange={(event) => setForm({ ...form, stock: event.target.value })} /></label>
+        <label>Magnet theme<select value={form.magnetTheme} onChange={(event) => setForm({ ...form, magnetTheme: event.target.value })}><option value="">None</option>{["RELIGION","CHARACTERS","QUOTE","OTHERS"].map((item) => <option key={item}>{item}</option>)}</select></label>
+        <label className="check-label"><input type="checkbox" checked={form.needsPhoto} onChange={(event) => setForm({ ...form, needsPhoto: event.target.checked })} />Needs customer photo</label>
+        <button className="button button-primary" type="submit">Add product</button>
+      </form>
+      <div className="admin-list">
+        {items.map((item) => (
+          <article key={item.id}>
+            <div><strong>{item.name}</strong><p>{item.category.name} · ₹{(item.price / 100).toFixed(2)} · {item.active ? "Active" : "Hidden"}</p></div>
+            <label>Upload image<input type="file" accept="image/jpeg,image/png,image/heic,image/heif" onChange={(event) => uploadImage(item.id, event.target.files?.[0])} /></label>
+            <button type="button" className="delete-button" onClick={() => hide(item)}>Hide/delete</button>
+          </article>
+        ))}
+      </div>
+    </>
+  );
+}
 
-  async function searchOrders(event) {
+function Bundles({ api }) {
+  const [items, setItems] = useState([]);
+  const [error, setError] = useState("");
+  const [form, setForm] = useState({ size: "SQUARE_50", pieces: "2", price: "0", shippingFee: "0", active: false, order: "0" });
+  async function load() { try { setItems((await api("/admin/bundles")).bundles); } catch (requestError) { setError(requestError.message); } }
+  useEffect(() => { load(); }, []);
+  async function submit(event) {
     event.preventDefault();
-    setError("");
     try {
-      const data = await apiRequest(`/admin/orders${orderSearch ? `?search=${encodeURIComponent(orderSearch)}` : ""}`);
-      setOrders(data.orders);
-    } catch (requestError) {
-      setError(requestError.message);
-    }
+      await api("/admin/bundles", { method: "POST", body: JSON.stringify({
+        size: form.size,
+        pieces: Number(form.pieces),
+        price: Number(form.price) * 100,
+        shippingFee: Number(form.shippingFee) * 100,
+        active: form.active,
+        order: Number(form.order)
+      }) });
+      load();
+    } catch (requestError) { setError(requestError.message); }
   }
+  async function update(item, patch) {
+    await api(`/admin/bundles/${item.id}`, { method: "PATCH", body: JSON.stringify(patch) });
+    load();
+  }
+  return (
+    <>
+      <PageHeader title="Magnet bundles" />
+      {error && <p className="form-error" role="alert">{error}</p>}
+      <form className="admin-inline-form" onSubmit={submit}>
+        <label>Size<select value={form.size} onChange={(event) => setForm({ ...form, size: event.target.value })}><option value="SQUARE_50">Square 50 × 50 mm</option><option value="RECTANGLE_63_89">Rectangle 63.5 × 89 mm</option></select></label>
+        <label>Pieces<input type="number" min="1" value={form.pieces} onChange={(event) => setForm({ ...form, pieces: event.target.value })} /></label>
+        <label>Price INR<input type="number" min="0" value={form.price} onChange={(event) => setForm({ ...form, price: event.target.value })} /></label>
+        <label>Shipping INR<input type="number" min="0" value={form.shippingFee} onChange={(event) => setForm({ ...form, shippingFee: event.target.value })} /></label>
+        <label>Active<select value={String(form.active)} onChange={(event) => setForm({ ...form, active: event.target.value === "true" })}><option value="false">Inactive</option><option value="true">Active</option></select></label>
+        <button className="button button-primary" type="submit">Save bundle</button>
+      </form>
+      <div className="admin-list">
+        {items.map((item) => (
+          <article key={item.id}>
+            <div><strong>{item.size === "SQUARE_50" ? "Square" : "Rectangle"} · {item.pieces} pieces</strong><p>₹{(item.price/100).toFixed(2)} · Shipping ₹{(item.shippingFee/100).toFixed(2)}</p></div>
+            <label>Active<select value={String(item.active)} onChange={(event) => update(item, { active: event.target.value === "true" })}><option value="true">Active</option><option value="false">Inactive</option></select></label>
+          </article>
+        ))}
+      </div>
+    </>
+  );
+}
 
-  async function updateOrderStatus(orderId, status) {
-    setError("");
+function WorkshopsAdmin({ api }) {
+  const [items, setItems] = useState([]);
+  const [error, setError] = useState("");
+  const [form, setForm] = useState({ title: "", description: "", posterImage: "", date: "", startTime: "", endTime: "", venue: "Online", seats: "10", price: "0", active: true });
+  async function load() { try { setItems((await api("/admin/workshops")).workshops); } catch (requestError) { setError(requestError.message); } }
+  useEffect(() => { load(); }, []);
+  async function submit(event) {
+    event.preventDefault();
     try {
-      const data = await apiRequest(`/admin/orders/${orderId}/status`, {
-        method: "PATCH",
-        body: JSON.stringify({ status })
+      await api("/admin/workshops", { method: "POST", body: JSON.stringify({
+        title: form.title,
+        description: form.description,
+        posterImage: form.posterImage,
+        date: new Date(form.date).toISOString(),
+        startTime: form.startTime,
+        endTime: form.endTime,
+        venue: form.venue,
+        seats: Number(form.seats),
+        price: Number(form.price) * 100,
+        active: form.active
+      }) });
+      load();
+    } catch (requestError) { setError(requestError.message); }
+  }
+  return (
+    <>
+      <PageHeader title="Workshops" />
+      {error && <p className="form-error" role="alert">{error}</p>}
+      <form className="admin-card admin-product-form" onSubmit={submit}>
+        <label>Title<input value={form.title} onChange={(event) => setForm({ ...form, title: event.target.value })} required /></label>
+        <label>Description<textarea value={form.description} onChange={(event) => setForm({ ...form, description: event.target.value })} /></label>
+        <label>Poster image URL<input value={form.posterImage} onChange={(event) => setForm({ ...form, posterImage: event.target.value })} /></label>
+        <label>Date and time<input type="datetime-local" value={form.date} onChange={(event) => setForm({ ...form, date: event.target.value })} required /></label>
+        <label>Start time<input value={form.startTime} onChange={(event) => setForm({ ...form, startTime: event.target.value })} /></label>
+        <label>End time<input value={form.endTime} onChange={(event) => setForm({ ...form, endTime: event.target.value })} /></label>
+        <label>Venue<input value={form.venue} onChange={(event) => setForm({ ...form, venue: event.target.value })} /></label>
+        <label>Seats<input type="number" min="1" value={form.seats} onChange={(event) => setForm({ ...form, seats: event.target.value })} /></label>
+        <label>Price INR<input type="number" min="0" value={form.price} onChange={(event) => setForm({ ...form, price: event.target.value })} /></label>
+        <button className="button button-primary" type="submit">Add workshop</button>
+      </form>
+      <div className="admin-list">{items.map((item) => <article key={item.id}><div><strong>{item.title || item.venue}</strong><p>{new Date(item.date).toLocaleString("en-IN")} · {item.seats} seats · ₹{(item.price/100).toFixed(2)}</p></div></article>)}</div>
+    </>
+  );
+}
+
+function EventsAdmin({ api }) {
+  const [data, setData] = useState(null);
+  const [error, setError] = useState("");
+  const [settings, setSettings] = useState({
+    advancePercent: "90",
+    travelFee: "0",
+    baseCity: "",
+    extraPiecePrice: "0",
+    eventTypes: "",
+    blockedDates: ""
+  });
+  async function load() {
+    try {
+      const result = await api("/admin/events");
+      setData(result);
+      if (result.settings) setSettings({
+        advancePercent: String(result.settings.advancePercent),
+        travelFee: String((result.settings.travelFee || 0) / 100),
+        baseCity: result.settings.baseCity || "",
+        extraPiecePrice: String((result.settings.extraPiecePrice || 0) / 100),
+        eventTypes: Array.isArray(result.settings.eventTypes) ? result.settings.eventTypes.join(", ") : "",
+        blockedDates: Array.isArray(result.settings.blockedDates) ? result.settings.blockedDates.join(", ") : ""
       });
-      setOrders((items) => items.map((item) => item.id === orderId ? { ...item, ...data.order } : item));
-    } catch (requestError) {
-      setError(requestError.message);
-    }
+    } catch (requestError) { setError(requestError.message); }
   }
+  useEffect(() => { load(); }, []);
+  async function save(event) {
+    event.preventDefault();
+    try {
+      await api("/admin/events", { method: "PATCH", body: JSON.stringify({
+        advancePercent: Number(settings.advancePercent),
+        travelFee: Number(settings.travelFee) * 100,
+        baseCity: settings.baseCity,
+        extraPiecePrice: Number(settings.extraPiecePrice) * 100,
+        eventTypes: settings.eventTypes.split(",").map((item) => item.trim()).filter(Boolean),
+        blockedDates: settings.blockedDates.split(",").map((item) => item.trim()).filter(Boolean)
+      }) });
+      load();
+    } catch (requestError) { setError(requestError.message); }
+  }
+  return (
+    <>
+      <PageHeader title="Events" />
+      {error && <p className="form-error" role="alert">{error}</p>}
+      <form className="admin-card admin-product-form" onSubmit={save}>
+        <label>Advance percentage<input type="number" min="0" max="100" value={settings.advancePercent} onChange={(event) => setSettings({ ...settings, advancePercent: event.target.value })} /></label>
+        <label>Flat travel fee INR<input type="number" min="0" value={settings.travelFee} onChange={(event) => setSettings({ ...settings, travelFee: event.target.value })} /></label>
+        <label>Base city<input value={settings.baseCity} onChange={(event) => setSettings({ ...settings, baseCity: event.target.value })} /></label>
+        <label>Extra-piece price INR<input type="number" min="0" value={settings.extraPiecePrice} onChange={(event) => setSettings({ ...settings, extraPiecePrice: event.target.value })} /></label>
+        <label>Event types (comma separated)<input value={settings.eventTypes} onChange={(event) => setSettings({ ...settings, eventTypes: event.target.value })} /></label>
+        <label>Blocked dates (comma separated YYYY-MM-DD)<input value={settings.blockedDates} onChange={(event) => setSettings({ ...settings, blockedDates: event.target.value })} /></label>
+        <button className="button button-primary" type="submit">Save event settings</button>
+      </form>
+      <section className="admin-table-card">
+        <h2>Event bookings</h2>
+        {data?.bookings?.length ? data.bookings.map((booking) => <article key={booking.id}><strong>{booking.code}</strong><span>{booking.customerName}</span><span>{booking.paymentStatus}</span></article>) : <p>No event bookings.</p>}
+      </section>
+    </>
+  );
+}
 
-  async function updateEnquiry(enquiryId, status, notes) {
+function EnquiriesAdmin({ api }) {
+  const [items, setItems] = useState([]);
+  const [error, setError] = useState("");
+  async function load() { try { setItems((await api("/admin/enquiries")).enquiries); } catch (requestError) { setError(requestError.message); } }
+  useEffect(() => { load(); }, []);
+  async function update(item, patch) {
+    try { await api(`/admin/enquiries/${item.id}`, { method: "PATCH", body: JSON.stringify(patch) }); load(); } catch (requestError) { setError(requestError.message); }
+  }
+  return (
+    <>
+      <PageHeader title="Enquiries" />
+      {error && <p className="form-error" role="alert">{error}</p>}
+      <div className="admin-list">
+        {items.map((item) => (
+          <article key={item.id}>
+            <div><strong>{item.type}</strong><p>{item.details?.name} · {item.details?.phone}</p></div>
+            <label>Status<select value={item.status} onChange={(event) => update(item, { status: event.target.value, notes: item.notes })}><option value="NEW">NEW</option><option value="CONFIRMED">CONFIRMED</option><option value="CANCELLED">CANCELLED</option></select></label>
+          </article>
+        ))}
+      </div>
+    </>
+  );
+}
+
+function Photos({ api }) {
+  const [data, setData] = useState(null);
+  const [error, setError] = useState("");
+  const [search, setSearch] = useState("");
+  const [status, setStatus] = useState("all");
+  const [page, setPage] = useState(1);
+  const [selectedPhoto, setSelectedPhoto] = useState(null);
+
+  async function load(nextSearch = search, nextStatus = status, nextPage = page) {
     setError("");
     try {
-      const data = await apiRequest(`/admin/enquiries/${enquiryId}`, {
-        method: "PATCH",
-        body: JSON.stringify({ status, notes })
+      const params = new URLSearchParams({
+        search: nextSearch,
+        status: nextStatus,
+        page: String(nextPage),
+        limit: "24"
       });
-      setEnquiries((items) => items.map((item) => item.id === enquiryId ? { ...item, ...data.enquiry } : item));
+      setData(await api(`/admin/photos?${params.toString()}`));
     } catch (requestError) {
       setError(requestError.message);
     }
   }
 
-  async function deleteExpiredPhotos() {
-    if (!window.confirm("Delete all customer photos whose retention period has expired?")) return;
-    setError("");
+  useEffect(() => { load(search, status, page); }, [page]);
+
+  async function submitSearch(event) {
+    event.preventDefault();
+    setPage(1);
+    await load(search, status, 1);
+  }
+
+  async function copyText(text) {
     try {
-      const result = await apiRequest("/admin/photos/expired/cleanup", { method: "POST" });
+      await navigator.clipboard.writeText(text);
       setError("");
-      window.alert(`Expired photo cleanup complete. Deleted ${result.deleted} photo(s).`);
-    } catch (requestError) {
-      setError(requestError.message);
+    } catch {
+      setError("Could not copy. Please copy the ID manually.");
     }
   }
 
-  if (loading) {
-    return <main className="admin-page"><p role="status">Loading admin…</p></main>;
-  }
-
-  if (!user) {
-    return (
-      <main className="admin-page">
-        <section className="admin-login" aria-labelledby="admin-login-title">
-          <p className="eyebrow">HappyWrap Admin</p>
-          <h1 id="admin-login-title">Sign in</h1>
-          {error && <p className="form-error" role="alert">{error}</p>}
-          <form onSubmit={handleLogin}>
-            <label>Email<input type="email" autoComplete="email" value={login.email} onChange={(event) => setLogin({ ...login, email: event.target.value })} required /></label>
-            <label>Password<input type="password" autoComplete="current-password" value={login.password} onChange={(event) => setLogin({ ...login, password: event.target.value })} required /></label>
-            <button className="button button-primary" type="submit">Sign in</button>
-          </form>
-        </section>
-      </main>
-    );
+  async function cleanup() {
+    if (!window.confirm("Delete all expired customer photos now?")) return;
+    try {
+      await api("/admin/photos/expired/cleanup", { method: "POST" });
+      await load(search, status, page);
+    } catch (requestError) {
+      setError(requestError.message);
+    }
   }
 
   return (
-    <main className="admin-page">
-      <div className="admin-heading">
-        <div><p className="eyebrow">HappyWrap Admin</p><h1>Products &amp; categories</h1></div>
-        <div className="admin-heading-actions">
-          <button className="text-link" type="button" onClick={deleteExpiredPhotos}>Delete expired photos</button>
-          <button className="text-link" type="button" onClick={handleLogout}>Sign out</button>
-        </div>
-      </div>
+    <>
+      <PageHeader title="Photos" />
       {error && <p className="form-error" role="alert">{error}</p>}
-
-      <section className="admin-grid">
-        <form className="admin-card" onSubmit={submitCategory}>
-          <h2>Add category</h2>
-          <label>Name<input value={category.name} onChange={(event) => setCategory({ ...category, name: event.target.value })} required /></label>
-          <label>Slug<input value={category.slug} onChange={(event) => setCategory({ ...category, slug: event.target.value.toLowerCase() })} pattern="[a-z0-9]+(?:-[a-z0-9]+)*" required /></label>
-          <button className="button button-primary" type="submit">Add category</button>
-        </form>
-
-        <form className="admin-card" onSubmit={submitProduct}>
-          <h2>Add product</h2>
-          <label>Category<select value={product.categoryId} onChange={(event) => setProduct({ ...product, categoryId: event.target.value })} required><option value="">Select category</option>{categories.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}</select></label>
-          <label>Name<input value={product.name} onChange={(event) => setProduct({ ...product, name: event.target.value })} required /></label>
-          <label>Slug<input value={product.slug} onChange={(event) => setProduct({ ...product, slug: event.target.value.toLowerCase() })} pattern="[a-z0-9]+(?:-[a-z0-9]+)*" required /></label>
-          <label>Description<textarea value={product.description} onChange={(event) => setProduct({ ...product, description: event.target.value })} /></label>
-          <label>Price in INR<input type="number" min="0" step="1" value={product.price} onChange={(event) => setProduct({ ...product, price: event.target.value })} required /></label>
-          <label>Availability<select value={product.stockMode} onChange={(event) => setProduct({ ...product, stockMode: event.target.value })}><option value="MADE_TO_ORDER">Made to order</option><option value="IN_STOCK">In stock</option></select></label>
-          <label>Stock<input type="number" min="0" value={product.stock} onChange={(event) => setProduct({ ...product, stock: event.target.value })} /></label>
-          <label className="check-label"><input type="checkbox" checked={product.needsPhoto} onChange={(event) => setProduct({ ...product, needsPhoto: event.target.checked })} />Needs customer photo</label>
-          <button className="button button-primary" type="submit">Add product</button>
-        </form>
-      </section>
-
-      <section className="admin-card admin-workshops">
-        <h2>Add workshop</h2>
-        <form onSubmit={submitWorkshop}>
-          <label>Date and time<input type="datetime-local" value={workshop.date} onChange={(event) => setWorkshop({ ...workshop, date: event.target.value })} required /></label>
-          <label>Venue<input value={workshop.venue} onChange={(event) => setWorkshop({ ...workshop, venue: event.target.value })} required /></label>
-          <label>Seats<input type="number" min="1" value={workshop.seats} onChange={(event) => setWorkshop({ ...workshop, seats: event.target.value })} required /></label>
-          <label>Price in INR<input type="number" min="0" step="1" value={workshop.price} onChange={(event) => setWorkshop({ ...workshop, price: event.target.value })} required /></label>
-          <button className="button button-primary" type="submit">Add workshop</button>
-        </form>
-        {workshops.length > 0 && (
-          <div className="workshop-admin-list">
-            {workshops.map((item) => (
-              <article key={item.id}>
-                <h3>{item.venue}</h3>
-                <p>{new Date(item.date).toLocaleString("en-IN")} · {item.seats} seats · ₹{(item.price / 100).toFixed(2)}</p>
-              </article>
-            ))}
+      {data ? (
+        <>
+          <div className="photo-stat-grid">
+            <article><span>All uploads</span><strong>{data.total}</strong></article>
+            <article><span>Linked</span><strong>{data.linkedCount}</strong></article>
+            <article><span>Unlinked</span><strong>{data.unlinkedCount}</strong></article>
+            <article><span>Active</span><strong>{data.activeCount}</strong></article>
+            <article><span>Expired</span><strong>{data.expiredCount}</strong></article>
           </div>
-        )}
-      </section>
 
-      <section className="admin-products" aria-labelledby="product-list-title">
-        <h2 id="product-list-title">Products</h2>
-        {products.length === 0 ? <p>No products yet.</p> : (
-          <div className="product-admin-list">
-            {products.map((item) => (
-              <article key={item.id}>
-                <div><h3>{item.name}</h3><p>{item.category.name} · ₹{(item.price / 100).toFixed(2)}</p></div>
-                <label className="upload-label">Upload image<input type="file" accept="image/jpeg,image/png,image/heic,image/heif" onChange={(event) => uploadImage(item.id, event.target.files?.[0])} /></label>
-                <button type="button" className="delete-button" onClick={() => deleteProduct(item.id)}>Delete</button>
-              </article>
-            ))}
-          </div>
-        )}
-      </section>
-
-      <section className="admin-orders" aria-labelledby="order-list-title">
-        <div className="order-admin-heading">
-          <h2 id="order-list-title">Orders</h2>
-          <form onSubmit={searchOrders}>
-            <label>Search by code or phone<input value={orderSearch} onChange={(event) => setOrderSearch(event.target.value)} /></label>
+          <form className="photo-search-bar" onSubmit={submitSearch}>
+            <label>
+              Search by photo ID or public ID
+              <input
+                value={search}
+                placeholder="Upload ID, public ID, order code or phone"
+                onChange={(event) => setSearch(event.target.value)}
+              />
+            </label>
+            <label>
+              Status
+              <select value={status} onChange={(event) => {
+                setStatus(event.target.value);
+                setPage(1);
+                load(search, event.target.value, 1);
+              }}>
+                <option value="all">All photos</option>
+                <option value="linked">Linked to an order</option>
+                <option value="unlinked">Unlinked</option>
+                <option value="active">Active</option>
+                <option value="expired">Expired</option>
+              </select>
+            </label>
             <button className="button button-primary" type="submit">Search</button>
+            <button className="button photo-cleanup-button" type="button" onClick={cleanup}>Delete expired photos</button>
           </form>
-        </div>
-        {orders.length === 0 ? <p>No orders found.</p> : (
-          <div className="order-admin-list">
-            {orders.map((order) => (
-              <article key={order.id}>
-                <div>
-                  <h3>{order.code}</h3>
-                  <p>{order.name} · {order.phone}</p>
-                  <p>{order.items.map((item) => `${item.quantity} × ${item.name}`).join(", ")}</p>
-                  <strong>₹{(order.total / 100).toFixed(2)}</strong>
-                </div>
-                <label>Status
-                  <select value={order.status} onChange={(event) => updateOrderStatus(order.id, event.target.value)}>
-                    <option value="NEW">New</option>
-                    <option value="CONFIRMED">Confirmed</option>
-                    <option value="IN_PRODUCTION">In production</option>
-                    <option value="SHIPPED">Shipped</option>
-                    <option value="DELIVERED">Delivered</option>
-                    <option value="CANCELLED">Cancelled</option>
-                  </select>
-                </label>
-                {order.items.flatMap((item) => item.uploads).map((upload) => (
-                  upload.downloadUrl
-                    ? <a key={upload.id} href={upload.downloadUrl} target="_blank" rel="noopener noreferrer">Download photo</a>
-                    : null
-                ))}
-              </article>
-            ))}
-          </div>
-        )}
-      </section>
 
-      <section className="admin-enquiries" aria-labelledby="enquiry-list-title">
-        <h2 id="enquiry-list-title">Enquiries</h2>
-        {enquiries.length === 0 ? <p>No enquiries yet.</p> : (
-          <div className="enquiry-admin-list">
-            {enquiries.map((enquiry) => (
-              <article key={enquiry.id}>
-                <div>
-                  <h3>{enquiry.type === "WORKSHOP" ? "Workshop enquiry" : "Event enquiry"}</h3>
-                  <p>{enquiry.details.name} · {enquiry.details.phone}</p>
-                  {enquiry.type === "WORKSHOP" && <p>{enquiry.seats} seat(s) · {enquiry.workshop?.venue || "Workshop"}</p>}
-                </div>
-                <label>Notes<textarea defaultValue={enquiry.notes} onBlur={(event) => updateEnquiry(enquiry.id, enquiry.status, event.target.value)} /></label>
-                <label>Status
-                  <select value={enquiry.status} onChange={(event) => updateEnquiry(enquiry.id, event.target.value, enquiry.notes)}>
-                    <option value="NEW">New</option>
-                    <option value="CONFIRMED">Confirmed</option>
-                    <option value="CANCELLED">Cancelled</option>
-                  </select>
-                </label>
-              </article>
-            ))}
+          {data.photos.length === 0 ? (
+            <p className="state-message">No photos match this search.</p>
+          ) : (
+            <div className="photo-library-grid">
+              {data.photos.map((photo) => (
+                <article className="photo-library-card" key={photo.id}>
+                  <button
+                    type="button"
+                    className="photo-preview-button"
+                    onClick={() => setSelectedPhoto(photo)}
+                    aria-label={`View photo ${photo.id}`}
+                  >
+                    {photo.previewUrl
+                      ? <img src={photo.previewUrl} alt={`Customer upload ${photo.id}`} />
+                      : <span>No preview</span>}
+                  </button>
+                  <div className="photo-card-body">
+                    <div className="photo-card-status">
+                      <span className={`photo-status ${photo.status}`}>{photo.status}</span>
+                      {photo.orderItem?.order?.code && <span>Order {photo.orderItem.order.code}</span>}
+                    </div>
+                    <label>
+                      Upload ID
+                      <span className="photo-id-row">
+                        <code>{photo.id}</code>
+                        <button type="button" onClick={() => copyText(photo.id)}>Copy</button>
+                      </span>
+                    </label>
+                    <label>
+                      Public ID
+                      <span className="photo-id-row">
+                        <code>{photo.publicId}</code>
+                        <button type="button" onClick={() => copyText(photo.publicId)}>Copy</button>
+                      </span>
+                    </label>
+                    {photo.orderItem?.order && (
+                      <p className="photo-order-detail">
+                        {photo.orderItem.order.code} · {photo.orderItem.order.name}
+                      </p>
+                    )}
+                    <p className="photo-date">Uploaded {new Date(photo.createdAt).toLocaleString("en-IN")}</p>
+                    {photo.deleteAfterAt && (
+                      <p className="photo-date">Expires {new Date(photo.deleteAfterAt).toLocaleString("en-IN")}</p>
+                    )}
+                    <div className="photo-card-actions">
+                      {photo.previewUrl && (
+                        <button type="button" onClick={() => setSelectedPhoto(photo)}>View</button>
+                      )}
+                      {photo.downloadUrl && (
+                        <a href={photo.downloadUrl} target="_blank" rel="noopener noreferrer">Download</a>
+                      )}
+                    </div>
+                  </div>
+                </article>
+              ))}
+            </div>
+          )}
+
+          {data.pages > 1 && (
+            <nav className="photo-pagination" aria-label="Photo pages">
+              <button type="button" disabled={page <= 1} onClick={() => setPage((value) => Math.max(1, value - 1))}>Previous</button>
+              <span>Page {data.page} of {data.pages}</span>
+              <button type="button" disabled={page >= data.pages} onClick={() => setPage((value) => Math.min(data.pages, value + 1))}>Next</button>
+            </nav>
+          )}
+        </>
+      ) : <p className="state-message" role="status">Loading photos…</p>}
+
+      {selectedPhoto && (
+        <dialog open className="photo-view-dialog" onCancel={(event) => { event.preventDefault(); setSelectedPhoto(null); }}>
+          <button type="button" className="photo-dialog-close" onClick={() => setSelectedPhoto(null)} aria-label="Close photo">×</button>
+          {selectedPhoto.previewUrl
+            ? <img src={selectedPhoto.previewUrl} alt={`Customer upload ${selectedPhoto.id}`} />
+            : <p>No preview available.</p>}
+          <div>
+            <code>{selectedPhoto.publicId}</code>
+            {selectedPhoto.downloadUrl && <a className="button button-primary" href={selectedPhoto.downloadUrl} target="_blank" rel="noopener noreferrer">Download</a>}
           </div>
-        )}
-      </section>
-    </main>
+        </dialog>
+      )}
+    </>
   );
 }

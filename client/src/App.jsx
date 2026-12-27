@@ -1,7 +1,8 @@
-import { NavLink, Route, Routes } from "react-router-dom";
-import { useEffect, useState } from "react";
+import { NavLink, Route, Routes, useLocation } from "react-router-dom";
+import { useEffect, useRef, useState } from "react";
+import { useCart } from "./CartContext";
 import AdminPage from "./pages/AdminPage";
-import ShopPage from "./pages/ShopPage";
+import ShopPage, { ReadyMadePage } from "./pages/ShopPage";
 import ProductPage from "./pages/ProductPage";
 import CreatePage from "./pages/CreatePage";
 import CartPage from "./pages/CartPage";
@@ -9,24 +10,38 @@ import CheckoutPage from "./pages/CheckoutPage";
 import EventsPage from "./pages/EventsPage";
 import WorkshopsPage from "./pages/WorkshopsPage";
 
-const routes = [
-  { path: "/", label: "Home", end: true },
-  { path: "/shop", label: "Shop" },
-  { path: "/create", label: "Create" },
-  { path: "/events", label: "Events" },
-  { path: "/workshops", label: "Workshops" }
-];
-
 function Header() {
   const [open, setOpen] = useState(false);
+  const [bookingsOpen, setBookingsOpen] = useState(false);
+  const bookingsRef = useRef(null);
+  const location = useLocation();
+  const { itemCount } = useCart();
+  const bookingsActive = location.pathname === "/events" || location.pathname === "/workshops";
 
   useEffect(() => {
     const closeOnEscape = (event) => {
-      if (event.key === "Escape") setOpen(false);
+      if (event.key === "Escape") {
+        setBookingsOpen(false);
+        setOpen(false);
+      }
+    };
+    const closeOutside = (event) => {
+      if (bookingsRef.current && !bookingsRef.current.contains(event.target)) {
+        setBookingsOpen(false);
+      }
     };
     window.addEventListener("keydown", closeOnEscape);
-    return () => window.removeEventListener("keydown", closeOnEscape);
+    document.addEventListener("pointerdown", closeOutside);
+    return () => {
+      window.removeEventListener("keydown", closeOnEscape);
+      document.removeEventListener("pointerdown", closeOutside);
+    };
   }, []);
+
+  useEffect(() => {
+    setOpen(false);
+    setBookingsOpen(false);
+  }, [location.pathname]);
 
   return (
     <header className="site-header">
@@ -44,13 +59,34 @@ function Header() {
         <span aria-hidden="true">{open ? "×" : "☰"}</span>
       </button>
       <nav id="primary-navigation" className={open ? "nav open" : "nav"} aria-label="Primary navigation">
-        {routes.slice(1).map((route) => (
-          <NavLink key={route.path} to={route.path} onClick={() => setOpen(false)}>
-            {route.label}
-          </NavLink>
-        ))}
-        <NavLink className="nav-cta" to="/cart" onClick={() => setOpen(false)}>
-          Cart
+        <NavLink to="/" className="home-link" onClick={() => setOpen(false)}>Home</NavLink>
+        <NavLink to="/shop" onClick={() => setOpen(false)}>Shop</NavLink>
+        <NavLink to="/create" onClick={() => setOpen(false)}>Create</NavLink>
+        <div className="bookings-menu" ref={bookingsRef}>
+          <button
+            type="button"
+            className={bookingsOpen || bookingsActive ? "bookings-trigger active" : "bookings-trigger"}
+            aria-expanded={bookingsOpen}
+            aria-haspopup="true"
+            onClick={() => setBookingsOpen((value) => !value)}
+          >
+            Bookings <span aria-hidden="true">⌄</span>
+          </button>
+          {bookingsOpen && (
+            <div className="bookings-dropdown">
+              <NavLink to="/events" onClick={() => setBookingsOpen(false)}>Event Booking</NavLink>
+              <NavLink to="/workshops" onClick={() => setBookingsOpen(false)}>Workshop Booking</NavLink>
+            </div>
+          )}
+        </div>
+        <NavLink
+          to="/cart"
+          className="cart-link"
+          aria-label={itemCount === 0 ? "Cart, 0 items" : `Cart, ${itemCount} items`}
+          onClick={() => setOpen(false)}
+        >
+          <span>Cart</span>
+          {itemCount > 0 && <b className="cart-badge" aria-hidden="true">{itemCount}</b>}
         </NavLink>
       </nav>
     </header>
@@ -67,7 +103,8 @@ function Footer() {
       <nav className="footer-links" aria-label="Footer navigation">
         <NavLink to="/shop">Shop</NavLink>
         <NavLink to="/create">Create</NavLink>
-        <NavLink to="/events">Events</NavLink>
+        <NavLink to="/events">Bookings</NavLink>
+        <NavLink to="/cart">Cart</NavLink>
       </nav>
       <small>© {new Date().getFullYear()} HappyWrap.</small>
     </footer>
@@ -76,10 +113,9 @@ function Footer() {
 
 function Home() {
   const categories = [
-    { name: "Fridge Magnets", text: "Keep favourite moments close.", className: "category-magnets", icon: "▣" },
-    { name: "Personalised Gifts", text: "Made one of a kind, just for them.", className: "category-gifts", icon: "♡" },
-    { name: "3D Printed Gifts", text: "Creative ideas, shaped in 3D.", className: "category-print", icon: "⌂" },
-    { name: "Machines & Materials", text: "Everything for your next magnet project.", className: "category-materials", icon: "✦" }
+    { name: "Fridge Magnets", text: "Keep favourite moments close.", className: "category-magnets", icon: "▣", path: "/shop/fridge-magnets" },
+    { name: "Personalised Gifts", text: "Made one of a kind, just for them.", className: "category-gifts", icon: "♡", path: "/shop/personalised-gifts" },
+    { name: "3D Printed Gifts", text: "Creative ideas, shaped in 3D.", className: "category-print", icon: "⌂", path: "/shop/3d-printed-gifts" }
   ];
 
   return (
@@ -124,7 +160,7 @@ function Home() {
         </div>
         <div className="category-grid">
           {categories.map((category) => (
-            <NavLink className="category-card" to="/shop" key={category.name}>
+            <NavLink className="category-card" to={category.path} key={category.name}>
               <div className={`category-art ${category.className}`}>
                 <span aria-hidden="true">{category.icon}</span>
               </div>
@@ -149,7 +185,7 @@ function Home() {
         <div className="feature-copy">
           <p className="eyebrow">Create your own</p>
           <h2 id="create-title">A moment you<br />can <em>hold onto.</em></h2>
-          <p>Upload a photo, choose your size and shape, then preview your magnet before adding it to the cart.</p>
+          <p>Upload a photo, choose your size, then preview your magnet before adding it to the cart.</p>
           <NavLink className="button button-dark" to="/create">Make a photo magnet <span aria-hidden="true">→</span></NavLink>
         </div>
       </section>
@@ -164,6 +200,15 @@ function Home() {
           <article><span>02</span><div><h3>Thoughtfully created</h3><p>We pay attention to the small details that make a gift special.</p></div><b aria-hidden="true">✦</b></article>
           <article><span>03</span><div><h3>Made to make you smile</h3><p>For celebrations, surprises or simply because.</p></div><b aria-hidden="true">☺</b></article>
         </div>
+      </section>
+
+      <section className="materials-section" aria-labelledby="materials-title">
+        <div>
+          <p className="eyebrow">For creators and small businesses</p>
+          <h2 id="materials-title">Everything you need to start your business</h2>
+          <p>Explore machines, materials and supplies for your next magnet project.</p>
+        </div>
+        <NavLink className="button button-dark" to="/shop/machines-and-materials">Machines &amp; Materials <span aria-hidden="true">→</span></NavLink>
       </section>
 
       <section className="cta-section" aria-labelledby="cta-title">
@@ -189,24 +234,27 @@ function Placeholder({ title }) {
 }
 
 export default function App() {
+  const location = useLocation();
+  const isAdmin = location.pathname === "/admin" || location.pathname.startsWith("/admin/");
   return (
     <>
-      <div className="announcement">Little things. Big smiles. Made personal. <span aria-hidden="true">✦</span></div>
-      <Header />
+      {!isAdmin && <Header />}
       <Routes>
         <Route path="/" element={<Home />} />
         <Route path="/shop" element={<ShopPage />} />
+        <Route path="/shop/fridge-magnets/ready-made" element={<ReadyMadePage />} />
         <Route path="/shop/:category" element={<ShopPage />} />
         <Route path="/product/:slug" element={<ProductPage />} />
         <Route path="/create" element={<CreatePage />} />
         <Route path="/events" element={<EventsPage />} />
         <Route path="/workshops" element={<WorkshopsPage />} />
+        <Route path="/workshops/:slug" element={<WorkshopsPage />} />
         <Route path="/cart" element={<CartPage />} />
         <Route path="/checkout" element={<CheckoutPage />} />
-        <Route path="/admin" element={<AdminPage />} />
+        <Route path="/admin/*" element={<AdminPage />} />
         <Route path="*" element={<Placeholder title="Page not found" />} />
       </Routes>
-      <Footer />
+      {!isAdmin && <Footer />}
     </>
   );
 }

@@ -15,7 +15,9 @@ The client runs on `http://localhost:5173`; the API runs on `http://localhost:30
 
 ## Tests
 
-Run `npm test` for the focused server domain tests covering database-price totals, stock and workshop seat limits.
+Run `npm test` for server tests covering database-price totals, stock, workshop seat limits and Razorpay signature checks.
+
+Run `npm run build` before previews. It generates Prisma and builds `client/dist`, then copies `wed/` pages into static output.
 
 ## Photo cleanup
 
@@ -56,8 +58,14 @@ Add these in the Vercel project settings:
 - `CLOUDINARY_CLOUD_NAME`
 - `CLOUDINARY_API_KEY`
 - `CLOUDINARY_API_SECRET`
+- `VITE_CLOUDINARY_CLOUD_NAME` — Vite public Cloudinary cloud name
+- `RAZORPAY_KEY_ID` — must start with `rzp_test_`
+- `RAZORPAY_KEY_SECRET`
+- `RAZORPAY_WEBHOOK_SECRET`
 
 Do not add `PORT`; Vercel assigns the function port.
+
+Configure the Razorpay test webhook at `https://<your-domain>/api/payments/webhook` for the `payment.captured` event. Use `RAZORPAY_WEBHOOK_SECRET` as the secret. Keep all Razorpay secrets on the server.
 
 ## Deploy to Vercel
 
@@ -72,3 +80,25 @@ Do not add `PORT`; Vercel assigns the function port.
 9. Test `/admin`, `/shop`, `/create`, `/wed/index.html`, and direct React routes.
 
 Vercel serves `client/dist` as static files. `/api/*` is handled by one Express function in `bom1`, and other routes fall back to `index.html`.
+
+## Change request migrations
+
+The 27 December changes use new additive migrations:
+
+- `20261227_phase1_upload_linking`
+- `20261227_phase3_shop_model`
+- `20261227_phase4_razorpay`
+- `20261227_phase5_custom_bundles`
+- `20261227_phase6_bookings`
+
+Do not edit `0_init` or run `migrate reset`.
+
+## Final verification checklist
+
+- Test 360 px, 768 px and 1440 px widths.
+- Test the header dropdown with mouse, touch and keyboard, including Escape and outside click.
+- Test direct refresh for `/shop`, `/create`, `/events`, `/workshops`, `/admin/products`, and `/wed/index.html`.
+- Test cart persistence, cross-tab badge updates, custom bundle photo upload/crop, checkout and Razorpay test dismissal/failure/retry.
+- Test workshop and event payment holds, expired holds, sold-out state and double-booking attempts.
+- Confirm an outside-base-city event saves a quote enquiry and does not open payment.
+- Check admin photo downloads and the confirmed expired-photo cleanup.

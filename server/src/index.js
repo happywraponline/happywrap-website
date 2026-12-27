@@ -10,7 +10,15 @@ import { createHmac, randomBytes, randomInt, timingSafeEqual } from "node:crypto
 import { PrismaClient } from "@prisma/client";
 import { v2 as cloudinary } from "cloudinary";
 import { z } from "zod";
-import { calculateOrderTotal, hasEnoughStock, workshopHasEnoughSeats } from "./domain.js";
+import Razorpay from "razorpay";
+import {
+  calculateOrderTotal,
+  hasEnoughStock,
+  isPaymentAlreadyProcessed,
+  verifyRazorpaySignature,
+  verifyWebhookSignature,
+  workshopHasEnoughSeats
+} from "./domain.js";
 
 const app = express();
 const port = Number(process.env.PORT || 3001);
@@ -25,8 +33,6 @@ app.use(cors({
   credentials: true,
   methods: ["GET", "POST", "PATCH", "DELETE", "OPTIONS"]
 }));
-app.use(express.json());
-app.use(cookieParser());
 
 cloudinary.config({
   cloud_name: process.env.CLOUDINARY_CLOUD_NAME,
@@ -34,6 +40,125 @@ cloudinary.config({
   api_secret: process.env.CLOUDINARY_API_SECRET,
   secure: true
 });
+
+async function markOrderPaid(orderId, razorpayPaymentId) {
+  return prisma.$transaction(async (transaction) => {
+    const order = await transaction.order.findUnique({
+      where: { id: orderId },
+      include: { items: true }
+    });
+    if (!order) throw new Error("ORDER_NOT_FOUND");
+    if (isPaymentAlreadyProcessed(order)) {
+      await transaction.order.update({
+        where: { id: order.id },
+        data: {
+          paymentStatus: "PAID",
+          razorpayPaymentId,
+          stockReduced: true
+        }
+      });
+      return order;
+    }
+
+    for (const item of order.items) {
+      if (item.variantId) {
+        const updated = await transaction.productVariant.updateMany({
+          where: { id: item.variantId, stock: { gte: item.quantity } },
+          data: { stock: { decrement: item.quantity } }
+        });
+        if (updated.count !== 1) {
+          await transaction.order.update({
+            where: { id: order.id },
+            data: { paymentStatus: "NEEDS_ATTENTION", razorpayPaymentId }
+          });
+          return order;
+        }
+      } else if (item.productId) {
+        const product = await transaction.product.findUnique({ where: { id: item.productId } });
+        if (product?.stockMode === "IN_STOCK") {
+          const updated = await transaction.product.updateMany({
+            where: { id: item.productId, stock: { gte: item.quantity } },
+            data: { stock: { decrement: item.quantity } }
+          });
+          if (updated.count !== 1) {
+            await transaction.order.update({
+              where: { id: order.id },
+              data: { paymentStatus: "NEEDS_ATTENTION", razorpayPaymentId }
+            });
+            return order;
+          }
+        }
+      }
+    }
+
+    return transaction.order.update({
+      where: { id: order.id },
+      data: {
+        paymentStatus: "PAID",
+        razorpayPaymentId,
+        stockReduced: true
+      }
+    });
+  });
+}
+
+app.post("/api/payments/webhook", express.raw({ type: "application/json" }), async (request, response) => {
+  const signature = request.get("x-razorpay-signature");
+  const secret = process.env.RAZORPAY_WEBHOOK_SECRET;
+  if (!signature || !secret) return response.status(400).json({ error: "Webhook verification unavailable." });
+
+  const rawBody = Buffer.isBuffer(request.body) ? request.body : Buffer.from(request.body || "");
+  if (!verifyWebhookSignature(rawBody, signature, secret)) {
+    return response.status(400).json({ error: "Invalid webhook signature." });
+  }
+
+  let payload;
+  try {
+    payload = JSON.parse(rawBody.toString("utf8"));
+  } catch {
+    return response.status(400).json({ error: "Invalid webhook payload." });
+  }
+  if (payload.event !== "payment.captured") return response.status(200).json({ received: true });
+
+  const payment = payload.payload?.payment?.entity;
+  if (!payment) return response.status(400).json({ error: "Missing payment data." });
+
+  const order = await prisma.order.findUnique({
+    where: { razorpayOrderId: payment.order_id },
+    include: { items: true }
+  });
+  if (!order) {
+    const booking = await prisma.booking.findUnique({
+      where: { razorpayOrderId: payment.order_id }
+    });
+    if (!booking) return response.status(404).json({ error: "Order or booking not found." });
+    if (payment.amount !== booking.advance) {
+      await prisma.booking.update({
+        where: { id: booking.id },
+        data: { paymentStatus: "NEEDS_ATTENTION", bookingStatus: "NEEDS_ATTENTION", razorpayPaymentId: payment.id }
+      });
+    } else {
+      await prisma.booking.update({
+        where: { id: booking.id },
+        data: { paymentStatus: "PAID", bookingStatus: "PAID", holdExpiresAt: new Date(0), razorpayPaymentId: payment.id }
+      });
+    }
+    return response.status(200).json({ received: true });
+  }
+  if (payment.amount !== order.total) {
+    await prisma.order.update({
+      where: { id: order.id },
+      data: { paymentStatus: "NEEDS_ATTENTION", razorpayPaymentId: payment.id }
+    });
+    return response.status(200).json({ status: "needs_attention" });
+  }
+
+  await markOrderPaid(order.id, payment.id);
+  response.status(200).json({ received: true });
+});
+
+app.use(express.json());
+app.use(cookieParser());
 
 function sign(value, secret = cookieSecret) {
   return createHmac("sha256", secret).update(value).digest("base64url");
@@ -115,6 +240,63 @@ function setCsrf(response) {
   return token;
 }
 
+function slugify(value) {
+  return String(value)
+    .normalize("NFKD")
+    .replace(/[\u0300-\u036f]/g,"")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g,"-")
+    .replace(/^-+|-+$/g,"")
+    .slice(0,150) || "item";
+}
+
+async function generateUniqueSlug(model, name, excludeId) {
+  const base = slugify(name);
+  let candidate = base;
+  let suffix = 2;
+  while (await model.findFirst({
+    where: {
+      slug: candidate,
+      ...(excludeId ? { id: { not: excludeId } } : {})
+    },
+    select: { id: true }
+  })) {
+    candidate = `${base}-${suffix}`;
+    suffix += 1;
+  }
+  return candidate;
+}
+
+async function takeDatabaseRateSlot(request, action, limit, windowMs) {
+  const forwarded = request.get("x-forwarded-for");
+  const ip = forwarded ? forwarded.split(",")[0].trim() : request.ip || "unknown";
+  const key = `${action}:${ip}`;
+  const now = new Date();
+
+  return prisma.$transaction(async (transaction) => {
+    const existing = await transaction.apiRateLimit.findUnique({
+      where: { key_action: { key, action } }
+    });
+
+    if (!existing || existing.windowStart.getTime() + windowMs <= now.getTime()) {
+      await transaction.apiRateLimit.upsert({
+        where: { key_action: { key, action } },
+        update: { windowStart: now, count: 1 },
+        create: { key, action, windowStart: now, count: 1 }
+      });
+      return true;
+    }
+
+    if (existing.count >= limit) return false;
+
+    await transaction.apiRateLimit.update({
+      where: { id: existing.id },
+      data: { count: { increment: 1 } }
+    });
+    return true;
+  });
+}
+
 app.get(["/api", "/api/"], (_request, response) => {
   response.json({
     status: "ok",
@@ -134,15 +316,40 @@ app.get(["/api/health", "/api/health/"], async (_request, response) => {
 
 app.get("/api/categories", async (_request, response) => {
   const categories = await prisma.category.findMany({
-    where: { active: true },
-    orderBy: { name: "asc" },
+    where: {
+      active: true,
+      slug: {
+        in: [
+          "fridge-magnets",
+          "personalised-gifts",
+          "3d-printed-gifts",
+          "machines-and-materials"
+        ]
+      }
+    },
+    orderBy: { sortOrder: "asc" },
     include: { _count: { select: { products: { where: { active: true } } } } }
   });
   response.json({ categories });
 });
 
+app.get("/api/magnet-bundles", async (request, response) => {
+  const size = z.enum(["SQUARE_50", "RECTANGLE_63_89"]).safeParse(
+    request.query.size
+  );
+  if (!size.success) {
+    return response.status(400).json({ error: "Choose a valid magnet size." });
+  }
+  const bundles = await prisma.magnetBundle.findMany({
+    where: { size: size.data, active: true, price: { gt: 0 } },
+    orderBy: { order: "asc" }
+  });
+  response.json({ bundles });
+});
+
 app.get("/api/products", async (request, response) => {
   const categorySlug = z.string().trim().max(80).optional().parse(request.query.category);
+  const magnetTheme = z.enum(["RELIGION", "CHARACTERS", "QUOTE", "OTHERS"]).optional().parse(request.query.theme);
   const category = categorySlug
     ? await prisma.category.findUnique({ where: { slug: categorySlug } })
     : null;
@@ -154,12 +361,14 @@ app.get("/api/products", async (request, response) => {
   const products = await prisma.product.findMany({
     where: {
       active: true,
-      ...(category ? { categoryId: category.id } : {})
+      ...(category ? { categoryId: category.id } : {}),
+      ...(magnetTheme ? { magnetTheme } : {})
     },
     orderBy: { updatedAt: "desc" },
     include: {
       category: true,
       options: true,
+      variants: { where: { active: true }, orderBy: { price: "asc" } },
       images: { orderBy: { order: "asc" } }
     }
   });
@@ -175,6 +384,7 @@ app.get("/api/products/:slug", async (request, response) => {
     include: {
       category: true,
       options: true,
+      variants: { where: { active: true }, orderBy: { price: "asc" } },
       images: { orderBy: { order: "asc" } }
     }
   });
@@ -191,11 +401,17 @@ function createOrderCode() {
   return `HW-${suffix}`;
 }
 
-app.post("/api/orders", async (request, response) => {
+app.post("/api/orders", (_request, response) => {
+  response.status(410).json({ error: "Use /api/checkout for test-mode Razorpay payment." });
+});
+
+app.post("/api/orders/deprecated", async (request, response) => {
   const itemSchema = z.object({
     productId: z.string().min(1),
+    variantId: z.string().min(1).optional(),
     quantity: z.number().int().min(1).max(99),
-    options: z.record(z.string(), z.unknown()).default({})
+    options: z.record(z.string(), z.unknown()).default({}),
+    uploadId: z.string().min(1).optional()
   });
   const schema = z.object({
     name: z.string().trim().min(2).max(100),
@@ -209,15 +425,52 @@ app.post("/api/orders", async (request, response) => {
 
   const productIds = [...new Set(parsed.data.items.map((item) => item.productId))];
   const products = await prisma.product.findMany({
-    where: { id: { in: productIds }, active: true }
+    where: { id: { in: productIds }, active: true },
+    include: { category: true, variants: { where: { active: true } } }
   });
-  const productMap = new Map(products.map((product) => [product.id, product]));
+  const productMap = new Map();
 
   for (const item of parsed.data.items) {
-    const product = productMap.get(item.productId);
+    const product = products.find((candidate) => candidate.id === item.productId);
     if (!product) return response.status(400).json({ error: "One or more products are no longer available." });
-    if (!hasEnoughStock(product, item.quantity)) {
+    if (product.category?.orderMode === "WHATSAPP") {
+      return response.status(400).json({ error: "This product must be ordered through WhatsApp." });
+    }
+
+    const variant = item.variantId
+      ? product.variants.find((candidate) => candidate.id === item.variantId)
+      : null;
+    if (product.variants.length > 0 && !variant) {
+      return response.status(400).json({ error: `Choose a size for ${product.name}.` });
+    }
+
+    const pricedProduct = {
+      ...product,
+      price: variant?.price ?? product.price,
+      stock: variant?.stock ?? product.stock
+    };
+    productMap.set(`${item.productId}:${item.variantId || ""}`, pricedProduct);
+    productMap.set(item.productId, pricedProduct);
+
+    if (variant ? variant.stock < item.quantity : !hasEnoughStock(product, item.quantity)) {
       return response.status(400).json({ error: `${product.name} has insufficient stock.` });
+    }
+  }
+
+  const uploadIds = parsed.data.items
+    .map((item) => item.uploadId)
+    .filter((uploadId) => typeof uploadId === "string");
+  const uploads = uploadIds.length
+    ? await prisma.upload.findMany({
+        where: { id: { in: uploadIds } },
+        select: { id: true, orderItemId: true, deleteAfterAt: true }
+      })
+    : [];
+  const uploadMap = new Map(uploads.map((upload) => [upload.id, upload]));
+  for (const uploadId of uploadIds) {
+    const upload = uploadMap.get(uploadId);
+    if (!upload || upload.orderItemId) {
+      return response.status(400).json({ error: "One or more uploaded photos are unavailable or already used." });
     }
   }
 
@@ -230,34 +483,627 @@ app.post("/api/orders", async (request, response) => {
     code = createOrderCode();
   }
 
-  const order = await prisma.$transaction(async (transaction) => {
-    return transaction.order.create({
-      data: {
-        code,
-        name: parsed.data.name,
-        phone: parsed.data.phone,
-        address: parsed.data.address,
-        pincode: parsed.data.pincode,
-        status: "NEW",
-        total,
-        items: {
-          create: parsed.data.items.map((item) => {
-            const product = productMap.get(item.productId);
-            return {
-              productId: product.id,
-              name: product.name,
-              price: product.price,
-              quantity: item.quantity,
-              options: item.options
-            };
-          })
+  let order;
+  try {
+    order = await prisma.$transaction(async (transaction) => {
+      const created = await transaction.order.create({
+        data: {
+          code,
+          name: parsed.data.name,
+          phone: parsed.data.phone,
+          address: parsed.data.address,
+          pincode: parsed.data.pincode,
+          status: "NEW",
+          total,
+          items: {
+            create: parsed.data.items.map((item) => {
+              const product = productMap.get(`${item.productId}:${item.variantId || ""}`) || productMap.get(item.productId);
+              return {
+                productId: product.id,
+                name: product.name,
+                price: product.price,
+                quantity: item.quantity,
+                options: item.options
+              };
+            })
+          }
+        },
+        include: { items: true }
+      });
+
+      for (let index = 0; index < parsed.data.items.length; index += 1) {
+        const uploadId = parsed.data.items[index].uploadId;
+        if (!uploadId) continue;
+        const upload = await transaction.upload.findUnique({
+          where: { id: uploadId },
+          select: { id: true, orderItemId: true }
+        });
+        if (!upload || upload.orderItemId) {
+          throw new Error("UPLOAD_ALREADY_USED");
         }
-      },
-      include: { items: true }
+        await transaction.upload.update({
+          where: { id: uploadId },
+          data: {
+            orderItemId: created.items[index].id,
+            deleteAfterAt: null
+          }
+        });
+      }
+      return created;
     });
-  });
+  } catch (error) {
+    if (error.message === "UPLOAD_ALREADY_USED") {
+      return response.status(409).json({ error: "One or more uploaded photos are already used." });
+    }
+    throw error;
+  }
 
   response.status(201).json({ order });
+});
+
+app.post("/api/checkout", async (request, response) => {
+  const keyId = process.env.RAZORPAY_KEY_ID;
+  const keySecret = process.env.RAZORPAY_KEY_SECRET;
+  if (!keyId?.startsWith("rzp_test_") || !keySecret) {
+    return response.status(503).json({ error: "Razorpay test mode is not configured." });
+  }
+
+  const itemSchema = z.object({
+    productId: z.string().min(1).optional(),
+    variantId: z.string().min(1).optional(),
+    quantity: z.number().int().min(1).max(99),
+    options: z.record(z.string(), z.unknown()).default({}),
+    uploadId: z.string().min(1).optional(),
+    bundleId: z.string().min(1).optional(),
+    uploadIds: z.array(z.string().min(1)).max(20).optional()
+  });
+  const schema = z.object({
+    name: z.string().trim().min(2).max(100),
+    phone: z.string().trim().regex(/^[0-9]{10,15}$/),
+    address: z.string().trim().min(5).max(500),
+    pincode: z.string().trim().regex(/^[0-9]{5,6}$/),
+    items: z.array(itemSchema).min(1).max(100)
+  });
+  const parsed = schema.safeParse(request.body);
+  if (!parsed.success) return response.status(400).json({ error: "Please check the checkout details." });
+
+  const productItems = parsed.data.items.filter((item) => item.productId);
+  const bundleItems = parsed.data.items.filter((item) => item.bundleId);
+  if (bundleItems.length === 0 && productItems.length === 0) {
+    return response.status(400).json({ error: "The cart contains no paid items." });
+  }
+
+  const productIds = [...new Set(productItems.map((item) => item.productId))];
+  const products = await prisma.product.findMany({
+    where: { id: { in: productIds }, active: true },
+    include: { category: true, variants: { where: { active: true } } }
+  });
+  const productMap = new Map();
+
+  for (const item of productItems) {
+    const product = products.find((candidate) => candidate.id === item.productId);
+    if (!product) return response.status(400).json({ error: "One or more products are no longer available." });
+    if (product.category?.orderMode === "WHATSAPP") {
+      return response.status(400).json({ error: "WhatsApp products cannot be checked out with payment." });
+    }
+    const variant = item.variantId
+      ? product.variants.find((candidate) => candidate.id === item.variantId)
+      : null;
+    if (product.variants.length > 0 && !variant) {
+      return response.status(400).json({ error: `Choose a size for ${product.name}.` });
+    }
+    if (variant ? variant.stock < item.quantity : !hasEnoughStock(product, item.quantity)) {
+      return response.status(400).json({ error: `${product.name} has insufficient stock.` });
+    }
+    const pricedProduct = {
+      ...product,
+      price: variant?.price ?? product.price,
+      stock: variant?.stock ?? product.stock
+    };
+    productMap.set(`${item.productId}:${item.variantId || ""}`, pricedProduct);
+  }
+
+  const bundleIds = [...new Set(bundleItems.map((item) => item.bundleId))];
+  const bundles = await prisma.magnetBundle.findMany({
+    where: { id: { in: bundleIds }, active: true, price: { gt: 0 } }
+  });
+  const bundleMap = new Map(bundles.map((bundle) => [bundle.id, bundle]));
+
+  const uploadIds = [
+    ...new Set([
+      ...productItems.map((item) => item.uploadId).filter(Boolean),
+      ...bundleItems.flatMap((item) => item.uploadIds || [])
+    ])
+  ];
+  const uploads = await prisma.upload.findMany({
+    where: { id: { in: uploadIds } },
+    select: { id: true, orderItemId: true }
+  });
+  if (uploadIds.length !== uploads.length || uploads.some((upload) => upload.orderItemId)) {
+    return response.status(400).json({ error: "One or more uploaded photos are unavailable or already used." });
+  }
+
+  for (const item of bundleItems) {
+    const bundle = bundleMap.get(item.bundleId);
+    if (!bundle) return response.status(400).json({ error: "One or more bundles are unavailable." });
+    if ((item.uploadIds || []).length !== bundle.pieces) {
+      return response.status(400).json({ error: `This bundle requires exactly ${bundle.pieces} photos.` });
+    }
+  }
+
+  let productTotal = calculateOrderTotal(productItems, productMap);
+  let bundleTotal = bundleItems.reduce((sum, item) => sum + bundleMap.get(item.bundleId).price, 0);
+  const shippingFee = bundleItems.length === 0
+    ? 0
+    : (bundleItems.every((item) => bundleMap.get(item.bundleId).shippingFee === 0)
+        ? 0
+        : Math.max(...bundleItems.map((item) => bundleMap.get(item.bundleId).shippingFee)));
+  const total = productTotal + bundleTotal + shippingFee;
+  let code = createOrderCode();
+  for (let attempt = 0; attempt < 5; attempt += 1) {
+    if (!await prisma.order.findUnique({ where: { code } })) break;
+    code = createOrderCode();
+  }
+
+  let order;
+  try {
+    order = await prisma.$transaction(async (transaction) => {
+      const created = await transaction.order.create({
+        data: {
+          code,
+          name: parsed.data.name,
+          phone: parsed.data.phone,
+          address: parsed.data.address,
+          pincode: parsed.data.pincode,
+          status: "NEW",
+          paymentStatus: "PENDING",
+          total,
+          items: {
+            create: [
+              ...productItems.map((item) => {
+                const product = productMap.get(`${item.productId}:${item.variantId || ""}`);
+                return {
+                  productId: product.id,
+                variantId: item.variantId || null,
+                variantLabel: item.variantId
+                  ? product.variants.find((candidate) => candidate.id === item.variantId)?.label || null
+                  : null,
+                name: product.name,
+                price: product.price,
+                quantity: item.quantity,
+                options: item.options
+                };
+              }),
+              ...bundleItems.map((item) => {
+                const bundle = bundleMap.get(item.bundleId);
+                const sizeName = bundle.size === "SQUARE_50" ? "Square 50 × 50 mm" : "Rectangle 63.5 × 89 mm";
+                return {
+                  productId: null,
+                  bundleId: bundle.id,
+                  bundleSize: bundle.size,
+                  bundlePieces: bundle.pieces,
+                  bundlePrice: bundle.price,
+                  name: `Custom ${sizeName} magnet bundle`,
+                  price: bundle.price,
+                  quantity: 1,
+                  options: {
+                    size: sizeName,
+                    pieces: bundle.pieces,
+                    notes: item.options?.notes || ""
+                  }
+                };
+              })
+            ]
+          }
+        },
+        include: { items: true }
+      });
+
+      let createdIndex = 0;
+      for (const item of productItems) {
+        const uploadId = item.uploadId;
+        if (!uploadId) {
+          createdIndex += 1;
+          continue;
+        }
+        const upload = await transaction.upload.findUnique({
+          where: { id: uploadId },
+          select: { id: true, orderItemId: true }
+        });
+        if (!upload || upload.orderItemId) throw new Error("UPLOAD_ALREADY_USED");
+        await transaction.upload.update({
+          where: { id: uploadId },
+          data: { orderItemId: created.items[createdIndex].id, deleteAfterAt: null }
+        });
+        createdIndex += 1;
+      }
+
+      for (const item of bundleItems) {
+        const createdItem = created.items[createdIndex];
+        for (let photoIndex = 0; photoIndex < (item.uploadIds || []).length; photoIndex += 1) {
+          const uploadId = item.uploadIds[photoIndex];
+          const upload = await transaction.upload.findUnique({
+            where: { id: uploadId },
+            select: { id: true, orderItemId: true }
+          });
+          if (!upload || upload.orderItemId) throw new Error("UPLOAD_ALREADY_USED");
+          await transaction.upload.update({
+            where: { id: uploadId },
+            data: {
+              orderItemId: createdItem.id,
+              deleteAfterAt: null,
+              order: photoIndex
+            }
+          });
+        }
+        createdIndex += 1;
+      }
+      return created;
+    });
+  } catch (error) {
+    if (error.message === "UPLOAD_ALREADY_USED") {
+      return response.status(409).json({ error: "One or more uploaded photos are already used." });
+    }
+    throw error;
+  }
+
+  try {
+    const razorpay = new Razorpay({ key_id: keyId, key_secret: keySecret });
+    const razorpayOrder = await razorpay.orders.create({
+      amount: total,
+      currency: "INR",
+      receipt: code,
+      notes: { orderCode: code }
+    });
+    const updated = await prisma.order.update({
+      where: { id: order.id },
+      data: { razorpayOrderId: razorpayOrder.id }
+    });
+    response.status(201).json({
+      orderId: updated.id,
+      orderCode: updated.code,
+      razorpayOrderId: razorpayOrder.id,
+      amount: razorpayOrder.amount,
+      keyId
+    });
+  } catch {
+    await prisma.order.update({
+      where: { id: order.id },
+      data: { paymentStatus: "FAILED" }
+    });
+    response.status(502).json({ error: "Could not create the Razorpay test order." });
+  }
+});
+
+app.post("/api/checkout/verify", async (request, response) => {
+  const keySecret = process.env.RAZORPAY_KEY_SECRET;
+  const schema = z.object({
+    razorpay_order_id: z.string().min(1),
+    razorpay_payment_id: z.string().min(1),
+    razorpay_signature: z.string().min(1)
+  });
+  const parsed = schema.safeParse(request.body);
+  if (!parsed.success || !keySecret) {
+    return response.status(400).json({ error: "Invalid payment verification details." });
+  }
+
+  if (!verifyRazorpaySignature(
+    parsed.data.razorpay_order_id,
+    parsed.data.razorpay_payment_id,
+    parsed.data.razorpay_signature,
+    keySecret
+  )) {
+    await prisma.order.updateMany({
+      where: { razorpayOrderId: parsed.data.razorpay_order_id },
+      data: { paymentStatus: "FAILED" }
+    });
+    return response.status(400).json({ error: "Payment verification failed." });
+  }
+
+  const order = await prisma.order.findUnique({
+    where: { razorpayOrderId: parsed.data.razorpay_order_id },
+    include: { items: true }
+  });
+  if (!order) return response.status(404).json({ error: "Order not found." });
+
+  const paidOrder = await markOrderPaid(order.id, parsed.data.razorpay_payment_id);
+  response.json({
+    orderCode: order.code,
+    total: order.total,
+    items: paidOrder.items?.length ? paidOrder.items : order.items,
+    paymentStatus: paidOrder.paymentStatus
+  });
+});
+
+app.post("/api/bookings/verify", async (request, response) => {
+  const keySecret = process.env.RAZORPAY_KEY_SECRET;
+  const schema = z.object({
+    razorpay_order_id: z.string().min(1),
+    razorpay_payment_id: z.string().min(1),
+    razorpay_signature: z.string().min(1)
+  });
+  const parsed = schema.safeParse(request.body);
+  if (!parsed.success || !keySecret) {
+    return response.status(400).json({ error: "Invalid booking verification details." });
+  }
+  if (!verifyRazorpaySignature(
+    parsed.data.razorpay_order_id,
+    parsed.data.razorpay_payment_id,
+    parsed.data.razorpay_signature,
+    keySecret
+  )) {
+    return response.status(400).json({ error: "Booking payment verification failed." });
+  }
+
+  const booking = await prisma.booking.findUnique({
+    where: { razorpayOrderId: parsed.data.razorpay_order_id },
+    include: { workshop: true, slots: true }
+  });
+  if (!booking) return response.status(404).json({ error: "Booking not found." });
+
+  if (booking.type === "WORKSHOP" && booking.workshopId) {
+    const occupied = await prisma.booking.count({
+      where: {
+        workshopId: booking.workshopId,
+        OR: [
+          { bookingStatus: "PAID" },
+          {
+            bookingStatus: "PENDING",
+            holdExpiresAt: { gt: new Date() },
+            id: { not: booking.id }
+          }
+        ]
+      }
+    });
+    if (occupied >= booking.workshop.seats) {
+      await prisma.booking.update({
+        where: { id: booking.id },
+        data: {
+          paymentStatus: "NEEDS_ATTENTION",
+          bookingStatus: "NEEDS_ATTENTION",
+          razorpayPaymentId: parsed.data.razorpay_payment_id
+        }
+      });
+    } else {
+      await prisma.booking.update({
+        where: { id: booking.id },
+        data: {
+          paymentStatus: "PAID",
+          bookingStatus: "PAID",
+          holdExpiresAt: new Date(0),
+          razorpayPaymentId: parsed.data.razorpay_payment_id
+        }
+      });
+    }
+  } else {
+    await prisma.booking.update({
+      where: { id: booking.id },
+      data: {
+        paymentStatus: "PAID",
+        bookingStatus: "PAID",
+        holdExpiresAt: new Date(0),
+        razorpayPaymentId: parsed.data.razorpay_payment_id
+      }
+    });
+  }
+
+  response.json({
+    bookingCode: booking.code,
+    type: booking.type,
+    total: booking.total,
+    advance: booking.advance,
+    balance: booking.balance,
+    customerName: booking.customerName,
+    paymentStatus: "PAID"
+  });
+});
+
+app.get("/api/event-settings", async (_request, response) => {
+  const settings = await prisma.eventSettings.findUnique({
+    where: { id: "default" },
+    include: {
+      packages: {
+        where: { active: true },
+        orderBy: { order: "asc" },
+        include: { tiers: { where: { active: true }, orderBy: { minPieces: "asc" } } }
+      }
+    }
+  });
+  response.json({
+    settings: settings || {
+      id: "default",
+      advancePercent: 90,
+      travelFee: 0,
+      baseCity: "",
+      extraPiecePrice: 0,
+      eventTypes: [],
+      faq: [],
+      blockedDates: []
+    },
+    packages: settings?.packages || []
+  });
+});
+
+app.post("/api/bookings/event", async (request, response) => {
+  const keyId = process.env.RAZORPAY_KEY_ID;
+  const keySecret = process.env.RAZORPAY_KEY_SECRET;
+  const schema = z.object({
+    eventType: z.string().trim().min(2).max(100),
+    date: z.string().datetime(),
+    slot: z.enum(["MORNING", "EVENING", "ENTIRE_DAY"]),
+    size: z.enum(["SQUARE_50", "RECTANGLE_63_89"]),
+    pieces: z.number().int().min(100).max(100000),
+    venueMode: z.enum(["BASE", "OUTSIDE"]),
+    address: z.string().trim().max(500).default(""),
+    city: z.string().trim().max(100).default(""),
+    name: z.string().trim().min(2).max(100),
+    phone: z.string().trim().regex(/^[0-9]{10,15}$/),
+    email: z.string().trim().email().max(254),
+    notes: z.string().trim().max(2000).default("")
+  });
+  const parsed = schema.safeParse(request.body);
+  if (!parsed.success) return response.status(400).json({ error: "Please check the event booking details." });
+
+  const eventDate = new Date(parsed.data.date);
+  const today = new Date();
+  today.setHours(0, 0, 0, 0);
+  if (eventDate < today) return response.status(400).json({ error: "Past dates cannot be booked." });
+
+  const settings = await prisma.eventSettings.findUnique({
+    where: { id: "default" },
+    include: {
+      packages: {
+        where: { active: true },
+        include: { tiers: { where: { active: true }, orderBy: { minPieces: "asc" } } }
+      }
+    }
+  });
+  if (!settings) return response.status(503).json({ error: "Event settings are not configured." });
+
+  const blockedDates = Array.isArray(settings.blockedDates) ? settings.blockedDates : [];
+  const dateKey = eventDate.toISOString().slice(0, 10);
+  if (blockedDates.includes(dateKey)) return response.status(409).json({ error: "This date is blocked." });
+
+  const eventTypes = Array.isArray(settings.eventTypes) ? settings.eventTypes : [];
+  if (eventTypes.length > 0 && !eventTypes.includes(parsed.data.eventType)) {
+    return response.status(400).json({ error: "Choose a configured event type." });
+  }
+
+  const packageRow = settings.packages.find((item) => item.size === parsed.data.size);
+  if (!packageRow) return response.status(400).json({ error: "This magnet size is not available." });
+  const tier = packageRow.tiers.find((item) =>
+    parsed.data.pieces >= item.minPieces &&
+    (item.maxPieces === null || parsed.data.pieces <= item.maxPieces)
+  );
+  if (!tier) return response.status(400).json({ error: "No package tier matches this quantity." });
+
+  const total = parsed.data.pieces * tier.pricePerPiece +
+    (parsed.data.venueMode === "BASE" ? settings.travelFee : 0);
+  const advance = parsed.data.venueMode === "BASE"
+    ? Math.round(total * settings.advancePercent / 100)
+    : 0;
+  const balance = parsed.data.venueMode === "BASE" ? total - advance : 0;
+  const holdExpiresAt = new Date(Date.now() + 15 * 60 * 1000);
+  const code = `HWE-${randomInt(10000, 99999)}`;
+
+  if (parsed.data.venueMode === "OUTSIDE") {
+    const booking = await prisma.booking.create({
+      data: {
+        code,
+        type: "EVENT",
+        customerName: parsed.data.name,
+        email: parsed.data.email,
+        phone: parsed.data.phone,
+        details: {
+          eventType: parsed.data.eventType,
+          date: dateKey,
+          slot: parsed.data.slot,
+          size: parsed.data.size,
+          pieces: parsed.data.pieces,
+          venueMode: "OUTSIDE",
+          address: parsed.data.address,
+          city: parsed.data.city,
+          notes: parsed.data.notes,
+          quoteRequired: true
+        },
+        total: 0,
+        advance: 0,
+        balance: 0,
+        paymentStatus: "PENDING",
+        bookingStatus: "PENDING",
+        holdExpiresAt
+      }
+    });
+    return response.status(201).json({ bookingCode: booking.code, quoteRequired: true });
+  }
+
+  if (!keyId?.startsWith("rzp_test_") || !keySecret) {
+    return response.status(503).json({ error: "Razorpay test mode is not configured." });
+  }
+
+  try {
+    const result = await prisma.$transaction(async (transaction) => {
+      const existing = await transaction.eventSlotHold.findMany({
+        where: { date: eventDate },
+        include: { booking: true }
+      });
+      for (const hold of existing) {
+        if (
+          hold.booking.paymentStatus !== "PAID" &&
+          hold.booking.holdExpiresAt <= new Date()
+        ) {
+          await transaction.eventSlotHold.delete({ where: { id: hold.id } });
+        }
+      }
+      const occupied = await transaction.eventSlotHold.findMany({
+        where: { date: eventDate },
+        select: { slot: true }
+      });
+      const occupiedSlots = occupied.map((hold) => hold.slot);
+      if (
+        occupiedSlots.includes("ENTIRE_DAY") ||
+        (parsed.data.slot === "ENTIRE_DAY" && occupiedSlots.length > 0) ||
+        occupiedSlots.includes(parsed.data.slot)
+      ) {
+        throw new Error("SLOT_TAKEN");
+      }
+      const booking = await transaction.booking.create({
+        data: {
+          code,
+          type: "EVENT",
+          customerName: parsed.data.name,
+          email: parsed.data.email,
+          phone: parsed.data.phone,
+          details: {
+            eventType: parsed.data.eventType,
+            date: dateKey,
+            slot: parsed.data.slot,
+            size: parsed.data.size,
+            pieces: parsed.data.pieces,
+            venueMode: "BASE",
+            address: parsed.data.address,
+            city: parsed.data.city,
+            notes: parsed.data.notes
+          },
+          total,
+          advance,
+          balance,
+          paymentStatus: "PENDING",
+          bookingStatus: "PENDING",
+          holdExpiresAt
+        }
+      });
+      await transaction.eventSlotHold.create({
+        data: { date: eventDate, slot: parsed.data.slot, bookingId: booking.id }
+      });
+      return booking;
+    }, { isolationLevel: "Serializable" });
+
+    const razorpay = new Razorpay({ key_id: keyId, key_secret: keySecret });
+    const razorpayOrder = await razorpay.orders.create({
+      amount: advance,
+      currency: "INR",
+      receipt: result.code
+    });
+    await prisma.booking.update({
+      where: { id: result.id },
+      data: { razorpayOrderId: razorpayOrder.id }
+    });
+    return response.status(201).json({
+      bookingCode: result.code,
+      razorpayOrderId: razorpayOrder.id,
+      amount: razorpayOrder.amount,
+      keyId,
+      total,
+      advance,
+      balance
+    });
+  } catch (error) {
+    if (error.message === "SLOT_TAKEN") {
+      return response.status(409).json({ error: "This slot is already held or booked." });
+    }
+    throw error;
+  }
 });
 
 app.get("/api/admin/csrf", requireAdmin, (request, response) => {
@@ -265,7 +1111,11 @@ app.get("/api/admin/csrf", requireAdmin, (request, response) => {
   response.json({ csrfToken: token });
 });
 
-app.post("/api/uploads/signature", (request, response) => {
+app.post("/api/uploads/signature", async (request, response) => {
+  if (!(await takeDatabaseRateSlot(request, "upload-signature", 30, 15 * 60 * 1000))) {
+    return response.status(429).json({ error: "Too many upload attempts. Please try again later." });
+  }
+
   if (!process.env.CLOUDINARY_CLOUD_NAME || !process.env.CLOUDINARY_API_KEY || !process.env.CLOUDINARY_API_SECRET) {
     return response.status(503).json({ error: "Photo uploads are not configured." });
   }
@@ -347,18 +1197,34 @@ app.get("/api/admin/categories", requireAdmin, async (_request, response) => {
 
 const categorySchema = z.object({
   name: z.string().trim().min(1).max(80),
-  slug: z.string().trim().min(1).max(80).regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/),
-  active: z.boolean().optional().default(true)
+  active: z.boolean().optional().default(true),
+  sortOrder: z.number().int().min(0).max(1000).optional(),
+  orderMode: z.enum(["CART", "WHATSAPP"]).optional()
 });
 
 app.post("/api/admin/categories", requireAdmin, requireCsrf, async (request, response) => {
   const parsed = categorySchema.safeParse(request.body);
   if (!parsed.success) return response.status(400).json({ error: "Invalid category details." });
   try {
-    const category = await prisma.category.create({ data: parsed.data });
+    const slug = await generateUniqueSlug(prisma.category, parsed.data.name);
+    const category = await prisma.category.create({ data: { ...parsed.data, slug } });
     response.status(201).json({ category });
   } catch {
     response.status(409).json({ error: "A category with that slug already exists." });
+  }
+});
+
+app.patch("/api/admin/categories/:id", requireAdmin, requireCsrf, async (request, response) => {
+  const parsed = categorySchema.partial().safeParse(request.body);
+  if (!parsed.success) return response.status(400).json({ error: "Invalid category details." });
+  try {
+    const category = await prisma.category.update({
+      where: { id: request.params.id },
+      data: parsed.data
+    });
+    response.json({ category });
+  } catch {
+    response.status(404).json({ error: "Category not found." });
   }
 });
 
@@ -372,12 +1238,12 @@ app.get("/api/admin/products", requireAdmin, async (_request, response) => {
 
 const productSchema = z.object({
   name: z.string().trim().min(1).max(160),
-  slug: z.string().trim().min(1).max(160).regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/),
   description: z.string().trim().max(5000).default(""),
   price: z.number().int().min(0),
   stockMode: z.enum(["IN_STOCK", "MADE_TO_ORDER"]).default("MADE_TO_ORDER"),
   stock: z.number().int().min(0).default(0),
   needsPhoto: z.boolean().default(false),
+  magnetTheme: z.enum(["RELIGION","CHARACTERS","QUOTE","OTHERS"]).nullable().optional(),
   active: z.boolean().default(true),
   categoryId: z.string().min(1)
 });
@@ -386,8 +1252,9 @@ app.post("/api/admin/products", requireAdmin, requireCsrf, async (request, respo
   const parsed = productSchema.safeParse(request.body);
   if (!parsed.success) return response.status(400).json({ error: "Invalid product details." });
   try {
+    const slug = await generateUniqueSlug(prisma.product, parsed.data.name);
     const product = await prisma.product.create({
-      data: parsed.data,
+      data: { ...parsed.data, slug },
       include: { category: true, options: true, images: true }
     });
     response.status(201).json({ product });
@@ -412,6 +1279,16 @@ app.patch("/api/admin/products/:id", requireAdmin, requireCsrf, async (request, 
 });
 
 app.delete("/api/admin/products/:id", requireAdmin, requireCsrf, async (request, response) => {
+  const orderItems = await prisma.orderItem.count({
+    where: { productId: request.params.id }
+  });
+  if (orderItems > 0) {
+    await prisma.product.update({
+      where: { id: request.params.id },
+      data: { active: false }
+    });
+    return response.json({ hidden: true });
+  }
   try {
     await prisma.product.delete({ where: { id: request.params.id } });
     response.status(204).end();
@@ -438,6 +1315,25 @@ app.post("/api/admin/products/:id/images", requireAdmin, requireCsrf, async (req
   }
 });
 
+app.post("/api/admin/products/:id/variants", requireAdmin, requireCsrf, async (request, response) => {
+  const schema = z.object({
+    label: z.string().trim().min(1).max(80),
+    price: z.number().int().min(0),
+    stock: z.number().int().min(0),
+    active: z.boolean().default(true)
+  });
+  const parsed = schema.safeParse(request.body);
+  if (!parsed.success) return response.status(400).json({ error: "Invalid variant." });
+  try {
+    const variant = await prisma.productVariant.create({
+      data: { productId: request.params.id, ...parsed.data }
+    });
+    response.status(201).json({ variant });
+  } catch {
+    response.status(404).json({ error: "Product not found." });
+  }
+});
+
 app.delete("/api/admin/products/:id/images/:imageId", requireAdmin, requireCsrf, async (request, response) => {
   const image = await prisma.productImage.findFirst({
     where: { id: request.params.imageId, productId: request.params.id }
@@ -449,6 +1345,20 @@ app.delete("/api/admin/products/:id/images/:imageId", requireAdmin, requireCsrf,
   }
   await prisma.productImage.delete({ where: { id: image.id } });
   response.status(204).end();
+});
+
+app.patch("/api/admin/products/:id/images/:imageId", requireAdmin, requireCsrf, async (request, response) => {
+  const parsed = z.object({ order: z.number().int().min(0) }).safeParse(request.body);
+  if (!parsed.success) return response.status(400).json({ error: "Invalid image order." });
+  try {
+    const image = await prisma.productImage.update({
+      where: { id: request.params.imageId },
+      data: { order: parsed.data.order }
+    });
+    response.json({ image });
+  } catch {
+    response.status(404).json({ error: "Image not found." });
+  }
 });
 
 app.post("/api/admin/upload/signature", requireAdmin, requireCsrf, (request, response) => {
@@ -533,6 +1443,11 @@ app.patch("/api/admin/orders/:id/status", requireAdmin, requireCsrf, async (requ
         where: { orderItem: { orderId: order.id } },
         data: { deleteAfterAt: new Date(Date.now() + 60 * 24 * 60 * 60 * 1000) }
       });
+    } else {
+      await prisma.upload.updateMany({
+        where: { orderItem: { orderId: order.id } },
+        data: { deleteAfterAt: null }
+      });
     }
     response.json({ order });
   } catch {
@@ -546,6 +1461,343 @@ app.get("/api/workshops", async (_request, response) => {
     orderBy: { date: "asc" }
   });
   response.json({ workshops });
+});
+
+app.get("/api/workshops/:slug", async (request, response) => {
+  const workshop = await prisma.workshop.findFirst({
+    where: { slug: request.params.slug, active: true }
+  });
+  if (!workshop) return response.status(404).json({ error: "Workshop not found." });
+  const paidSeats = await prisma.booking.aggregate({
+    where: {
+      workshopId: workshop.id,
+      bookingStatus: { in: ["PAID", "PENDING"] },
+      OR: [
+        { bookingStatus: "PAID" },
+        { holdExpiresAt: { gt: new Date() } }
+      ]
+    },
+    _sum: { advance: true }
+  });
+  const pendingCount = await prisma.booking.count({
+    where: {
+      workshopId: workshop.id,
+      bookingStatus: { in: ["PAID", "PENDING"] },
+      OR: [
+        { bookingStatus: "PAID" },
+        { holdExpiresAt: { gt: new Date() } }
+      ]
+    }
+  });
+  const heldOrPaidSeats = pendingCount;
+  response.json({
+    workshop,
+    soldOut: heldOrPaidSeats >= workshop.seats,
+    seatsLeft: Math.max(0, workshop.seats - heldOrPaidSeats)
+  });
+});
+
+app.post("/api/bookings/workshop", async (request, response) => {
+  const keyId = process.env.RAZORPAY_KEY_ID;
+  const keySecret = process.env.RAZORPAY_KEY_SECRET;
+  if (!keyId?.startsWith("rzp_test_") || !keySecret) {
+    return response.status(503).json({ error: "Razorpay test mode is not configured." });
+  }
+  const schema = z.object({
+    workshopId: z.string().min(1),
+    name: z.string().trim().min(2).max(100),
+    email: z.string().trim().email().max(254),
+    phone: z.string().trim().regex(/^[0-9]{10,15}$/)
+  });
+  const parsed = schema.safeParse(request.body);
+  if (!parsed.success) return response.status(400).json({ error: "Please check the booking details." });
+
+  try {
+    const holdExpiresAt = new Date(Date.now() + 15 * 60 * 1000);
+    const code = `HWB-${randomInt(10000, 99999)}`;
+    const result = await prisma.$transaction(async (transaction) => {
+      const workshop = await transaction.workshop.findUnique({
+        where: { id: parsed.data.workshopId }
+      });
+      if (!workshop || !workshop.active) throw new Error("WORKSHOP_NOT_FOUND");
+
+      const occupied = await transaction.booking.count({
+        where: {
+          workshopId: workshop.id,
+          OR: [
+            { bookingStatus: "PAID" },
+            {
+              bookingStatus: "PENDING",
+              holdExpiresAt: { gt: new Date() }
+            }
+          ]
+        }
+      });
+
+      app.get("/api/event-settings", async (_request, response) => {
+        const settings = await prisma.eventSettings.findUnique({
+          where: { id: "default" },
+          include: {
+            packages: {
+              where: { active: true },
+              orderBy: { order: "asc" },
+              include: { tiers: { where: { active: true }, orderBy: { minPieces: "asc" } } }
+            }
+          }
+        });
+        response.json({
+          settings: settings || {
+            id: "default",
+            advancePercent: 90,
+            travelFee: 0,
+            baseCity: "",
+            extraPiecePrice: 0,
+            eventTypes: [],
+            faq: [],
+            blockedDates: []
+          },
+          packages: settings?.packages || []
+        });
+      });
+
+      app.post("/api/bookings/event", async (request, response) => {
+        const keyId = process.env.RAZORPAY_KEY_ID;
+        const keySecret = process.env.RAZORPAY_KEY_SECRET;
+        const schema = z.object({
+          eventType: z.string().trim().min(2).max(100),
+          date: z.string().datetime(),
+          slot: z.enum(["MORNING", "EVENING", "ENTIRE_DAY"]),
+          size: z.enum(["SQUARE_50", "RECTANGLE_63_89"]),
+          pieces: z.number().int().min(100).max(100000),
+          venueMode: z.enum(["BASE", "OUTSIDE"]),
+          address: z.string().trim().max(500).default(""),
+          city: z.string().trim().max(100).default(""),
+          name: z.string().trim().min(2).max(100),
+          phone: z.string().trim().regex(/^[0-9]{10,15}$/),
+          email: z.string().trim().email().max(254),
+          notes: z.string().trim().max(2000).default("")
+        });
+        const parsed = schema.safeParse(request.body);
+        if (!parsed.success) return response.status(400).json({ error: "Please check the event booking details." });
+
+        const eventDate = new Date(parsed.data.date);
+        const today = new Date();
+        today.setHours(0, 0, 0, 0);
+        if (eventDate < today) return response.status(400).json({ error: "Past dates cannot be booked." });
+
+        const settings = await prisma.eventSettings.findUnique({
+          where: { id: "default" },
+          include: {
+            packages: {
+              where: { active: true },
+              include: { tiers: { where: { active: true }, orderBy: { minPieces: "asc" } } }
+            }
+          }
+        });
+        if (!settings) return response.status(503).json({ error: "Event settings are not configured." });
+
+        const blockedDates = Array.isArray(settings.blockedDates) ? settings.blockedDates : [];
+        const dateKey = eventDate.toISOString().slice(0, 10);
+        if (blockedDates.includes(dateKey)) return response.status(409).json({ error: "This date is blocked." });
+
+        const eventTypes = Array.isArray(settings.eventTypes) ? settings.eventTypes : [];
+        if (eventTypes.length > 0 && !eventTypes.includes(parsed.data.eventType)) {
+          return response.status(400).json({ error: "Choose a configured event type." });
+        }
+
+        const packageRow = settings.packages.find((item) => item.size === parsed.data.size);
+        if (!packageRow) return response.status(400).json({ error: "This magnet size is not available." });
+        const tier = packageRow.tiers.find((item) => (
+          parsed.data.pieces >= item.minPieces &&
+          (item.maxPieces === null || parsed.data.pieces <= item.maxPieces)
+        ));
+        if (!tier) return response.status(400).json({ error: "No package tier matches this quantity." });
+
+        const piecesTotal = parsed.data.pieces * tier.pricePerPiece;
+        const travel = parsed.data.venueMode === "BASE" ? settings.travelFee : 0;
+        const total = piecesTotal + travel;
+        const advance = parsed.data.venueMode === "BASE"
+          ? Math.round(total * settings.advancePercent / 100)
+          : 0;
+        const balance = parsed.data.venueMode === "BASE" ? total - advance : total;
+        const code = `HWE-${randomInt(10000, 99999)}`;
+        const holdExpiresAt = new Date(Date.now() + 15 * 60 * 1000);
+
+        if (parsed.data.venueMode === "OUTSIDE") {
+          const booking = await prisma.booking.create({
+            data: {
+              code,
+              type: "EVENT",
+              customerName: parsed.data.name,
+              email: parsed.data.email,
+              phone: parsed.data.phone,
+              details: {
+                eventType: parsed.data.eventType,
+                date: dateKey,
+                slot: parsed.data.slot,
+                size: parsed.data.size,
+                pieces: parsed.data.pieces,
+                venueMode: "OUTSIDE",
+                address: parsed.data.address,
+                city: parsed.data.city,
+                notes: parsed.data.notes,
+                quoteRequired: true
+              },
+              total: 0,
+              advance: 0,
+              balance: 0,
+              paymentStatus: "PENDING",
+              bookingStatus: "PENDING",
+              holdExpiresAt
+            }
+          });
+          return response.status(201).json({
+            bookingCode: booking.code,
+            quoteRequired: true
+          });
+        }
+
+        if (!keyId?.startsWith("rzp_test_") || !keySecret) {
+          return response.status(503).json({ error: "Razorpay test mode is not configured." });
+        }
+
+        try {
+          const result = await prisma.$transaction(async (transaction) => {
+            const existing = await transaction.eventSlotHold.findMany({
+              where: { date: eventDate },
+              include: { booking: true }
+            });
+            for (const hold of existing) {
+              if (
+                hold.booking.paymentStatus !== "PAID" &&
+                hold.booking.holdExpiresAt <= new Date()
+              ) {
+                await transaction.eventSlotHold.delete({ where: { id: hold.id } });
+              }
+            }
+
+            const occupied = await transaction.eventSlotHold.findMany({
+              where: { date: eventDate },
+              select: { slot: true }
+            });
+            const occupiedSlots = occupied.map((hold) => hold.slot);
+            if (
+              occupiedSlots.includes("ENTIRE_DAY") ||
+              parsed.data.slot === "ENTIRE_DAY" && occupiedSlots.length > 0 ||
+              occupiedSlots.includes(parsed.data.slot)
+            ) {
+              throw new Error("SLOT_TAKEN");
+            }
+
+            const booking = await transaction.booking.create({
+              data: {
+                code,
+                type: "EVENT",
+                customerName: parsed.data.name,
+                email: parsed.data.email,
+                phone: parsed.data.phone,
+                details: {
+                  eventType: parsed.data.eventType,
+                  date: dateKey,
+                  slot: parsed.data.slot,
+                  size: parsed.data.size,
+                  pieces: parsed.data.pieces,
+                  venueMode: "BASE",
+                  address: parsed.data.address,
+                  city: parsed.data.city,
+                  notes: parsed.data.notes
+                },
+                total,
+                advance,
+                balance,
+                paymentStatus: "PENDING",
+                bookingStatus: "PENDING",
+                holdExpiresAt
+              }
+            });
+            await transaction.eventSlotHold.create({
+              data: {
+                date: eventDate,
+                slot: parsed.data.slot,
+                bookingId: booking.id
+              }
+            });
+            return booking;
+          }, { isolationLevel: "Serializable" });
+
+          const razorpay = new Razorpay({ key_id: keyId, key_secret: keySecret });
+          const razorpayOrder = await razorpay.orders.create({
+            amount: advance,
+            currency: "INR",
+            receipt: result.code
+          });
+          await prisma.booking.update({
+            where: { id: result.id },
+            data: { razorpayOrderId: razorpayOrder.id }
+          });
+          return response.status(201).json({
+            bookingCode: result.code,
+            razorpayOrderId: razorpayOrder.id,
+            amount: razorpayOrder.amount,
+            keyId,
+            total,
+            advance,
+            balance
+          });
+        } catch (error) {
+          if (error.message === "SLOT_TAKEN") {
+            return response.status(409).json({ error: "This slot is already held or booked." });
+          }
+          throw error;
+        }
+      });
+      if (occupied >= workshop.seats) throw new Error("WORKSHOP_FULL");
+
+      const booking = await transaction.booking.create({
+        data: {
+          code,
+          type: "WORKSHOP",
+          workshopId: workshop.id,
+          customerName: parsed.data.name,
+          email: parsed.data.email,
+          phone: parsed.data.phone,
+          details: { seats: 1 },
+          total: workshop.price,
+          advance: workshop.price,
+          balance: 0,
+          paymentStatus: "PENDING",
+          bookingStatus: "PENDING",
+          holdExpiresAt
+        }
+      });
+      return { booking, workshop };
+    }, { isolationLevel: "Serializable" });
+
+    const razorpay = new Razorpay({ key_id: keyId, key_secret: keySecret });
+    const razorpayOrder = await razorpay.orders.create({
+      amount: result.workshop.price,
+      currency: "INR",
+      receipt: result.booking.code
+    });
+    await prisma.booking.update({
+      where: { id: result.booking.id },
+      data: { razorpayOrderId: razorpayOrder.id }
+    });
+    return response.status(201).json({
+      bookingCode: result.booking.code,
+      razorpayOrderId: razorpayOrder.id,
+      amount: razorpayOrder.amount,
+      keyId
+    });
+  } catch (error) {
+    if (error.message === "WORKSHOP_FULL") {
+      return response.status(409).json({ error: "This workshop is sold out." });
+    }
+    if (error.message === "WORKSHOP_NOT_FOUND") {
+      return response.status(404).json({ error: "Workshop not found." });
+    }
+    throw error;
+  }
 });
 
 app.post("/api/enquiries", async (request, response) => {
@@ -662,9 +1914,238 @@ app.get("/api/admin/workshops", requireAdmin, async (_request, response) => {
   response.json({ workshops });
 });
 
+app.get("/api/admin/dashboard", requireAdmin, async (_request, response) => {
+  const [newOrders, paidOrders, newEnquiries, upcomingWorkshops, lowStock, recentOrders] = await Promise.all([
+    prisma.order.count({ where: { status: "NEW" } }),
+    prisma.order.count({ where: { paymentStatus: "PAID" } }),
+    prisma.enquiry.count({ where: { status: "NEW" } }),
+    prisma.workshop.count({ where: { active: true, date: { gte: new Date() } } }),
+    prisma.product.count({ where: { stockMode: "IN_STOCK", stock: { lte: 5 }, active: true } }),
+    prisma.order.findMany({ orderBy: { createdAt: "desc" }, take: 8 })
+  ]);
+  response.json({ newOrders, paidOrders, newEnquiries, upcomingWorkshops, lowStock, recentOrders });
+});
+
+app.get("/api/admin/bundles", requireAdmin, async (_request, response) => {
+  const bundles = await prisma.magnetBundle.findMany({
+    orderBy: [{ size: "asc" }, { order: "asc" }]
+  });
+  response.json({ bundles });
+});
+
+app.post("/api/admin/bundles", requireAdmin, requireCsrf, async (request, response) => {
+  const schema = z.object({
+    size: z.enum(["SQUARE_50", "RECTANGLE_63_89"]),
+    pieces: z.number().int().min(1).max(100),
+    price: z.number().int().min(0),
+    shippingFee: z.number().int().min(0),
+    active: z.boolean(),
+    order: z.number().int().min(0).default(0)
+  });
+  const parsed = schema.safeParse(request.body);
+  if (!parsed.success) return response.status(400).json({ error: "Invalid bundle details." });
+  try {
+    const bundle = await prisma.magnetBundle.create({ data: parsed.data });
+    response.status(201).json({ bundle });
+  } catch {
+    response.status(409).json({ error: "This size and piece count already exists." });
+  }
+});
+
+app.patch("/api/admin/bundles/:id", requireAdmin, requireCsrf, async (request, response) => {
+  const schema = z.object({
+    size: z.enum(["SQUARE_50", "RECTANGLE_63_89"]).optional(),
+    pieces: z.number().int().min(1).max(100).optional(),
+    price: z.number().int().min(0).optional(),
+    shippingFee: z.number().int().min(0).optional(),
+    active: z.boolean().optional(),
+    order: z.number().int().min(0).optional()
+  });
+  const parsed = schema.safeParse(request.body);
+  if (!parsed.success) return response.status(400).json({ error: "Invalid bundle details." });
+  try {
+    const bundle = await prisma.magnetBundle.update({
+      where: { id: request.params.id },
+      data: parsed.data
+    });
+    response.json({ bundle });
+  } catch {
+    response.status(404).json({ error: "Bundle not found." });
+  }
+});
+
+app.get("/api/admin/events", requireAdmin, async (_request, response) => {
+  const settings = await prisma.eventSettings.findUnique({
+    where: { id: "default" },
+    include: {
+      packages: { orderBy: { order: "asc" }, include: { tiers: { orderBy: { minPieces: "asc" } } } }
+    }
+  });
+  const bookings = await prisma.booking.findMany({
+    where: { type: "EVENT" },
+    orderBy: { createdAt: "desc" },
+    take: 100
+  });
+  response.json({ settings, bookings });
+});
+
+app.patch("/api/admin/events", requireAdmin, requireCsrf, async (request, response) => {
+  const schema = z.object({
+    advancePercent: z.number().int().min(0).max(100).optional(),
+    travelFee: z.number().int().min(0).optional(),
+    baseCity: z.string().max(100).optional(),
+    extraPiecePrice: z.number().int().min(0).optional(),
+    eventTypes: z.array(z.string()).optional(),
+    faq: z.array(z.object({ question: z.string(), answer: z.string() })).optional(),
+    blockedDates: z.array(z.string()).optional()
+  });
+  const parsed = schema.safeParse(request.body);
+  if (!parsed.success) return response.status(400).json({ error: "Invalid event settings." });
+  const settings = await prisma.eventSettings.upsert({
+    where: { id: "default" },
+    update: parsed.data,
+    create: { id: "default", ...parsed.data }
+  });
+  response.json({ settings });
+});
+
+app.get("/api/admin/photos", requireAdmin, async (_request, response) => {
+  const request = _request;
+  const search = z.string().trim().max(200).optional().parse(request.query.search);
+  const status = z.enum(["all", "linked", "unlinked", "expired", "active"]).optional().parse(request.query.status) || "all";
+  const page = z.coerce.number().int().min(1).max(100000).optional().parse(request.query.page) || 1;
+  const limit = z.coerce.number().int().min(1).max(60).optional().parse(request.query.limit) || 24;
+  const now = new Date();
+
+  const searchFilter = search ? {
+    OR: [
+      { id: { contains: search, mode: "insensitive" } },
+      { publicId: { contains: search, mode: "insensitive" } },
+      {
+        orderItem: {
+          is: {
+            order: {
+              OR: [
+                { code: { contains: search, mode: "insensitive" } },
+                { phone: { contains: search } }
+              ]
+            }
+          }
+        }
+      }
+    ]
+  } : {};
+
+  let statusFilter = {};
+  if (status === "linked") statusFilter = { orderItemId: { not: null } };
+  if (status === "unlinked") statusFilter = { orderItemId: null };
+  if (status === "expired") statusFilter = { deleteAfterAt: { lte: now } };
+  if (status === "active") statusFilter = {
+    OR: [
+      { deleteAfterAt: null },
+      { deleteAfterAt: { gt: now } }
+    ]
+  };
+
+  const where = {
+    AND: [searchFilter, statusFilter]
+  };
+
+  const [expiredCount, activeCount, linkedCount, unlinkedCount, total, uploads] = await Promise.all([
+    prisma.upload.count({ where: { deleteAfterAt: { lte: now } } }),
+    prisma.upload.count({
+      where: {
+        OR: [
+          { deleteAfterAt: null },
+          { deleteAfterAt: { gt: now } }
+        ]
+      }
+    }),
+    prisma.upload.count({ where: { orderItemId: { not: null } } }),
+    prisma.upload.count({ where: { orderItemId: null } }),
+    prisma.upload.count({ where }),
+    prisma.upload.findMany({
+      where,
+      orderBy: { createdAt: "desc" },
+      skip: (page - 1) * limit,
+      take: limit,
+      include: {
+        orderItem: {
+          include: {
+            order: {
+              select: { id: true, code: true, phone: true, name: true, status: true }
+            }
+          }
+        }
+      }
+    })
+  ]);
+
+  const photos = uploads.map((upload) => {
+    const expired = upload.deleteAfterAt ? upload.deleteAfterAt <= now : false;
+    const linked = Boolean(upload.orderItemId);
+    const baseOptions = {
+      secure: true,
+      sign_url: true,
+      type: "authenticated"
+    };
+    return {
+      id: upload.id,
+      publicId: upload.publicId,
+      createdAt: upload.createdAt,
+      deleteAfterAt: upload.deleteAfterAt,
+      order: upload.order,
+      linked,
+      expired,
+      status: expired ? "expired" : linked ? "linked" : "unlinked",
+      orderItem: upload.orderItem
+        ? {
+            id: upload.orderItem.id,
+            name: upload.orderItem.name,
+            quantity: upload.orderItem.quantity,
+            order: upload.orderItem.order
+          }
+        : null,
+      previewUrl: process.env.CLOUDINARY_CLOUD_NAME
+        ? cloudinary.url(upload.publicId, {
+            ...baseOptions,
+            transformation: [
+              { width: 700, height: 700, crop: "limit" },
+              { quality: "auto", fetch_format: "auto" }
+            ]
+          })
+        : null,
+      downloadUrl: process.env.CLOUDINARY_CLOUD_NAME
+        ? cloudinary.url(upload.publicId, {
+            ...baseOptions,
+            flags: "attachment",
+            format: "jpg"
+          })
+        : null
+    };
+  });
+
+  response.json({
+    expiredCount,
+    activeCount,
+    linkedCount,
+    unlinkedCount,
+    total,
+    page,
+    limit,
+    pages: Math.max(1, Math.ceil(total / limit)),
+    photos
+  });
+});
+
 app.post("/api/admin/workshops", requireAdmin, requireCsrf, async (request, response) => {
   const schema = z.object({
+    title: z.string().trim().min(1).max(160).optional(),
+    description: z.string().max(5000).optional(),
+    posterImage: z.string().trim().max(500).optional(),
     date: z.string().datetime(),
+    startTime: z.string().trim().max(20).optional(),
+    endTime: z.string().trim().max(20).optional(),
     venue: z.string().trim().min(2).max(200),
     seats: z.number().int().min(1).max(100000),
     price: z.number().int().min(0),
@@ -674,7 +2155,13 @@ app.post("/api/admin/workshops", requireAdmin, requireCsrf, async (request, resp
   if (!parsed.success) return response.status(400).json({ error: "Invalid workshop details." });
   const workshop = await prisma.workshop.create({
     data: {
+      title: parsed.data.title || "Workshop",
+      slug: await generateUniqueSlug(prisma.workshop, parsed.data.title || parsed.data.venue),
+      description: parsed.data.description || "",
+      posterImage: parsed.data.posterImage || "",
       date: new Date(parsed.data.date),
+      startTime: parsed.data.startTime || "",
+      endTime: parsed.data.endTime || "",
       venue: parsed.data.venue,
       seats: parsed.data.seats,
       price: parsed.data.price,
@@ -684,20 +2171,182 @@ app.post("/api/admin/workshops", requireAdmin, requireCsrf, async (request, resp
   response.status(201).json({ workshop });
 });
 
+app.patch("/api/admin/workshops/:id", requireAdmin, requireCsrf, async (request, response) => {
+  const schema = z.object({
+    title: z.string().trim().min(1).max(160).optional(),
+    slug: z.string().trim().min(1).max(160).optional(),
+    description: z.string().max(5000).optional(),
+    posterImage: z.string().trim().max(500).optional(),
+    date: z.string().datetime().optional(),
+    startTime: z.string().trim().max(20).optional(),
+    endTime: z.string().trim().max(20).optional(),
+    venue: z.string().trim().min(1).max(200).optional(),
+    seats: z.number().int().min(1).optional(),
+    price: z.number().int().min(0).optional(),
+    active: z.boolean().optional()
+  });
+  const parsed = schema.safeParse(request.body);
+  if (!parsed.success) return response.status(400).json({ error: "Invalid workshop details." });
+  try {
+    const workshop = await prisma.workshop.update({
+      where: { id: request.params.id },
+      data: {
+        ...parsed.data,
+        ...(parsed.data.date ? { date: new Date(parsed.data.date) } : {})
+      }
+    });
+
+    app.get("/api/admin/dashboard", requireAdmin, async (_request, response) => {
+      const [newOrders, paidOrders, newEnquiries, upcomingWorkshops, lowStock, recentOrders] = await Promise.all([
+        prisma.order.count({ where: { status: "NEW" } }),
+        prisma.order.count({ where: { paymentStatus: "PAID" } }),
+        prisma.enquiry.count({ where: { status: "NEW" } }),
+        prisma.workshop.count({ where: { active: true, date: { gte: new Date() } } }),
+        prisma.product.count({ where: { stockMode: "IN_STOCK", stock: { lte: 5 }, active: true } }),
+        prisma.order.findMany({ orderBy: { createdAt: "desc" }, take: 8 })
+      ]);
+      response.json({ newOrders, paidOrders, newEnquiries, upcomingWorkshops, lowStock, recentOrders });
+    });
+
+    app.get("/api/admin/bundles", requireAdmin, async (_request, response) => {
+      const bundles = await prisma.magnetBundle.findMany({ orderBy: [{ size: "asc" }, { order: "asc" }] });
+      response.json({ bundles });
+    });
+
+    app.post("/api/admin/bundles", requireAdmin, requireCsrf, async (request, response) => {
+      const schema = z.object({
+        size: z.enum(["SQUARE_50", "RECTANGLE_63_89"]),
+        pieces: z.number().int().min(1).max(100),
+        price: z.number().int().min(0),
+        shippingFee: z.number().int().min(0),
+        active: z.boolean(),
+        order: z.number().int().min(0).default(0)
+      });
+      const parsed = schema.safeParse(request.body);
+      if (!parsed.success) return response.status(400).json({ error: "Invalid bundle details." });
+      try {
+        const bundle = await prisma.magnetBundle.create({ data: parsed.data });
+        response.status(201).json({ bundle });
+      } catch {
+        response.status(409).json({ error: "This size and piece count already exists." });
+      }
+    });
+
+    app.patch("/api/admin/bundles/:id", requireAdmin, requireCsrf, async (request, response) => {
+      const schema = z.object({
+        size: z.enum(["SQUARE_50", "RECTANGLE_63_89"]).optional(),
+        pieces: z.number().int().min(1).max(100).optional(),
+        price: z.number().int().min(0).optional(),
+        shippingFee: z.number().int().min(0).optional(),
+        active: z.boolean().optional(),
+        order: z.number().int().min(0).optional()
+      });
+      const parsed = schema.safeParse(request.body);
+      if (!parsed.success) return response.status(400).json({ error: "Invalid bundle details." });
+      try {
+        const bundle = await prisma.magnetBundle.update({
+          where: { id: request.params.id },
+          data: parsed.data
+        });
+        response.json({ bundle });
+      } catch {
+        response.status(404).json({ error: "Bundle not found." });
+      }
+    });
+
+    app.get("/api/admin/events", requireAdmin, async (_request, response) => {
+      const settings = await prisma.eventSettings.findUnique({
+        where: { id: "default" },
+        include: {
+          packages: { orderBy: { order: "asc" }, include: { tiers: { orderBy: { minPieces: "asc" } } } }
+        }
+      });
+      const bookings = await prisma.booking.findMany({
+        where: { type: "EVENT" },
+        orderBy: { createdAt: "desc" },
+        take: 100
+      });
+      response.json({ settings, bookings });
+    });
+
+    app.patch("/api/admin/events", requireAdmin, requireCsrf, async (request, response) => {
+      const schema = z.object({
+        advancePercent: z.number().int().min(0).max(100).optional(),
+        travelFee: z.number().int().min(0).optional(),
+        baseCity: z.string().max(100).optional(),
+        extraPiecePrice: z.number().int().min(0).optional(),
+        eventTypes: z.array(z.string()).optional(),
+        faq: z.array(z.object({ question: z.string(), answer: z.string() })).optional(),
+        blockedDates: z.array(z.string()).optional()
+      });
+      const parsed = schema.safeParse(request.body);
+      if (!parsed.success) return response.status(400).json({ error: "Invalid event settings." });
+      const settings = await prisma.eventSettings.upsert({
+        where: { id: "default" },
+        update: parsed.data,
+        create: { id: "default", ...parsed.data }
+      });
+      response.json({ settings });
+    });
+
+    app.get("/api/admin/photos", requireAdmin, async (_request, response) => {
+      const expired = await prisma.upload.count({
+        where: { deleteAfterAt: { lte: new Date() } }
+      });
+      const active = await prisma.upload.count({
+        where: { deleteAfterAt: { gt: new Date() } }
+      });
+      response.json({ expiredCount: expired, activeCount: active });
+    });
+    response.json({ workshop });
+  } catch {
+    response.status(404).json({ error: "Workshop not found." });
+  }
+});
+
 app.post("/api/uploads/register", async (request, response) => {
+  if (!(await takeDatabaseRateSlot(request, "upload-register", 30, 15 * 60 * 1000))) {
+    return response.status(429).json({ error: "Too many upload attempts. Please try again later." });
+  }
+
   const schema = z.object({
     publicId: z.string().trim().min(1).max(255)
   });
   const parsed = schema.safeParse(request.body);
   if (!parsed.success) return response.status(400).json({ error: "Invalid uploaded photo." });
 
-  const upload = await prisma.upload.create({
-    data: {
-      publicId: parsed.data.publicId,
-      deleteAfterAt: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000)
+  if (!process.env.CLOUDINARY_CLOUD_NAME || !process.env.CLOUDINARY_API_SECRET) {
+    return response.status(503).json({ error: "Cloudinary is not configured." });
+  }
+
+  try {
+    const asset = await cloudinary.api.resource(parsed.data.publicId, {
+      type: "authenticated",
+      resource_type: "image"
+    });
+    const assetFolder = asset.folder || asset.asset_folder;
+    if (asset.type !== "authenticated" || assetFolder !== "happywrap/customer-photos") {
+      return response.status(400).json({ error: "Invalid customer photo asset." });
     }
-  });
-  response.status(201).json({ uploadId: upload.id });
+  } catch {
+    return response.status(400).json({ error: "The uploaded photo could not be verified." });
+  }
+
+  try {
+    const upload = await prisma.upload.create({
+      data: {
+        publicId: parsed.data.publicId,
+        deleteAfterAt: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000)
+      }
+    });
+    response.status(201).json({ uploadId: upload.id });
+  } catch {
+    const existing = await prisma.upload.findUnique({ where: { publicId: parsed.data.publicId } });
+    if (existing) {
+      return response.status(200).json({ uploadId: existing.id });
+    }
+    response.status(500).json({ error: "Could not register the uploaded photo." });
+  }
 });
 
 app.post("/api/admin/photos/expired/cleanup", requireAdmin, requireCsrf, async (_request, response) => {
