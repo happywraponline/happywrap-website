@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { NavLink, useParams } from "react-router-dom";
+import { useCart } from "../CartContext";
 
 function formatPrice(paise) {
   return new Intl.NumberFormat("en-IN", {
@@ -11,17 +12,19 @@ function formatPrice(paise) {
 
 function imageUrl(publicId) {
   if (!publicId) return "";
-  return `https://res.cloudinary.com/${import.meta.env.VITE_CLOUDINARY_CLOUD_NAME || "demo"}/image/upload/f_auto,q_auto,w_1200/${publicId}`;
+  return `https://res.cloudinary.com/${import.meta.env.VITE_CLOUDINARY_CLOUD_NAME}/image/upload/f_auto,q_auto,w_1200/${publicId}`;
 }
 
 export default function ProductPage() {
   const { slug } = useParams();
+  const { addItem } = useCart();
   const [product, setProduct] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [selectedImage, setSelectedImage] = useState(0);
   const [quantity, setQuantity] = useState(1);
   const [selectedOptions, setSelectedOptions] = useState({});
+  const [selectedVariantId, setSelectedVariantId] = useState("");
   const [cartMessage, setCartMessage] = useState("");
 
   useEffect(() => {
@@ -34,6 +37,7 @@ export default function ProductPage() {
         if (!response.ok) throw new Error(response.status === 404 ? "Product not found." : "Could not load product.");
         const data = await response.json();
         setProduct(data.product);
+        setSelectedVariantId("");
       } catch (requestError) {
         if (requestError.name !== "AbortError") setError(requestError.message);
       } finally {
@@ -46,14 +50,41 @@ export default function ProductPage() {
 
   function addToCart() {
     if (!product) return;
-    const cart = JSON.parse(localStorage.getItem("happywrap_cart") || "[]");
+    if (product.category.orderMode === "WHATSAPP") return;
+    if (product.variants?.length && !selectedVariantId) return;
     const key = JSON.stringify([product.id, selectedOptions]);
-    const existing = cart.find((item) => item.key === key);
-    const next = existing
-      ? cart.map((item) => item.key === key ? { ...item, quantity: item.quantity + quantity } : item)
-      : [...cart, { key, productId: product.id, name: product.name, slug: product.slug, price: product.price, quantity, options: selectedOptions }];
-    localStorage.setItem("happywrap_cart", JSON.stringify(next));
+    const variant = product.variants?.find((item) => item.id === selectedVariantId);
+    addItem({
+      key: JSON.stringify([product.id, variant?.id || null, selectedOptions]),
+      productId: product.id,
+      variantId: variant?.id || null,
+      name: product.name,
+      slug: product.slug,
+      price: variant?.price ?? product.price,
+      orderMode: product.category.orderMode,
+      quantity,
+      options: {
+        ...selectedOptions,
+        ...(variant ? { Size: variant.label } : {})
+      }
+    });
     setCartMessage("Added to your cart.");
+  }
+
+  function sendWhatsApp() {
+    if (!product) return;
+    const variant = product.variants?.find((item) => item.id === selectedVariantId);
+    if (product.variants?.length && !variant) return;
+    const price = variant?.price ?? product.price;
+    const pageLink = `${window.location.origin}/product/${product.slug}`;
+    const message = [
+      "Hi HappyWrap!",
+      `I would like to order: ${product.name}`,
+      variant ? `Size: ${variant.label}` : "",
+      `Quantity: ${quantity}`,
+      `Price: ${formatPrice(price)}`
+    ].concat(pageLink ? `Page: ${pageLink}` : []).filter(Boolean).join("\n");
+    window.open(`https://wa.me/919787778647?text=${encodeURIComponent(message)}`, "_blank", "noopener,noreferrer");
   }
 
   if (loading) return <main className="product-page"><p className="state-message" role="status">Loading product…</p></main>;
@@ -83,8 +114,27 @@ export default function ProductPage() {
         <div className="product-info">
           <p className="eyebrow">{product.category.name}</p>
           <h1 id="product-title">{product.name}</h1>
-          <strong className="product-price">{formatPrice(product.price)}</strong>
+          <strong className="product-price">{formatPrice(product.variants?.find((item) => item.id === selectedVariantId)?.price ?? product.price)}</strong>
           <p className="product-description">{product.description || "No description has been added yet."}</p>
+
+          {product.variants?.length > 0 && (
+            <fieldset className="variant-picker">
+              <legend>Choose a size</legend>
+              {product.variants.map((variant) => (
+                <label key={variant.id}>
+                  <input
+                    type="radio"
+                    name="product-variant"
+                    value={variant.id}
+                    checked={selectedVariantId === variant.id}
+                    onChange={() => setSelectedVariantId(variant.id)}
+                  />
+                  <span>{variant.label}</span>
+                  <strong>{formatPrice(variant.price)}</strong>
+                </label>
+              ))}
+            </fieldset>
+          )}
 
           {product.options.map((option) => (
             <label className="product-option" key={option.id}>
@@ -104,7 +154,25 @@ export default function ProductPage() {
               <button type="button" aria-label="Increase quantity" onClick={() => setQuantity((value) => value + 1)}>+</button>
             </div>
           </div>
-          <button className="button button-primary add-cart" type="button" onClick={addToCart}>Add to cart <span aria-hidden="true">→</span></button>
+          {product.category.orderMode === "WHATSAPP" ? (
+            <button
+              className="button button-primary add-cart"
+              type="button"
+              disabled={product.variants?.length > 0 && !selectedVariantId}
+              onClick={sendWhatsApp}
+            >
+              Send order on WhatsApp <span aria-hidden="true">↗</span>
+            </button>
+          ) : (
+            <button
+              className="button button-primary add-cart"
+              type="button"
+              disabled={product.variants?.length > 0 && !selectedVariantId}
+              onClick={addToCart}
+            >
+              Add to cart <span aria-hidden="true">→</span>
+            </button>
+          )}
           {cartMessage && <p role="status" className="cart-message">{cartMessage}</p>}
         </div>
       </section>

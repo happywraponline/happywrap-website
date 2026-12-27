@@ -6,19 +6,51 @@ const prisma = new PrismaClient();
 
 async function main() {
   const categories = [
-    ["Fridge Magnets", "fridge-magnets"],
-    ["Personalised Gifts", "personalised-gifts"],
-    ["3D Printed Gifts", "3d-printed-gifts"],
-    ["Machines & Materials", "machines-and-materials"]
+    ["Fridge Magnets", "fridge-magnets", 1, "CART"],
+    ["Personalised Gifts", "personalised-gifts", 2, "WHATSAPP"],
+    ["3D Printed Gifts", "3d-printed-gifts", 3, "WHATSAPP"],
+    ["Machines & Materials", "machines-and-materials", 4, "CART"]
   ];
 
-  for (const [name, slug] of categories) {
+  for (const [name, slug, sortOrder, orderMode] of categories) {
     await prisma.category.upsert({
       where: { slug },
-      update: { name, active: true },
-      create: { name, slug, active: true }
+      update: { name, sortOrder, orderMode, active: true },
+      create: { name, slug, sortOrder, orderMode, active: true }
     });
   }
+
+  for (const size of ["SQUARE_50", "RECTANGLE_63_89"]) {
+    for (const [index, pieces] of [2, 4, 6, 8, 10, 15].entries()) {
+      await prisma.magnetBundle.upsert({
+        where: { size_pieces: { size, pieces } },
+        update: {},
+        create: {
+          size,
+          pieces,
+          price: 0,
+          shippingFee: 0,
+          active: false,
+          order: index
+        }
+      });
+    }
+  }
+
+  await prisma.eventSettings.upsert({
+    where: { id: "default" },
+    update: {},
+    create: {
+      id: "default",
+      advancePercent: 90,
+      travelFee: 0,
+      baseCity: "",
+      extraPiecePrice: 0,
+      eventTypes: [],
+      faq: [],
+      blockedDates: []
+    }
+  });
 
   const email = process.env.ADMIN_EMAIL;
   const password = process.env.ADMIN_PASSWORD;

@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { NavLink } from "react-router-dom";
+import { useCart } from "../CartContext";
 
 function formatPrice(paise) {
   return new Intl.NumberFormat("en-IN", {
@@ -10,28 +11,41 @@ function formatPrice(paise) {
 }
 
 export default function CheckoutPage() {
-  const [cart] = useState(() => JSON.parse(localStorage.getItem("happywrap_cart") || "[]"));
+  const { items: cart, replaceCart } = useCart();
   const [form, setForm] = useState({ name: "", phone: "", address: "", pincode: "" });
   const [order, setOrder] = useState(null);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
-  const productItems = cart.filter((item) => item.productId);
+  const productItems = cart.filter((item) => item.productId && item.orderMode !== "WHATSAPP");
   const subtotal = productItems.reduce((sum, item) => sum + item.price * item.quantity, 0);
+
+  function loadRazorpayScript() {
+    if (window.Razorpay) return Promise.resolve(true);
+    return new Promise((resolve) => {
+      const script = document.createElement("script");
+      script.src = "https://checkout.razorpay.com/v1/checkout.js";
+      script.onload = () => resolve(true);
+      script.onerror = () => resolve(false);
+      document.body.appendChild(script);
+    });
+  }
 
   async function handleSubmit(event) {
     event.preventDefault();
     setError("");
     setLoading(true);
     try {
-      const response = await fetch("/api/orders", {
+      const response = await fetch("/api/checkout", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           ...form,
           items: productItems.map((item) => ({
             productId: item.productId,
+            variantId: item.variantId,
             quantity: item.quantity,
-            options: item.options || {}
+            options: item.options || {},
+            ...(item.uploadId ? { uploadId: item.uploadId } : {})
           }))
         })
       });
@@ -39,8 +53,54 @@ export default function CheckoutPage() {
       let data = {};
       try { data = text ? JSON.parse(text) : {}; } catch { data = {}; }
       if (!response.ok) throw new Error(data.error || "Could not create the order.");
-      setOrder(data.order);
-      localStorage.setItem("happywrap_cart", JSON.stringify(cart.filter((item) => !item.productId)));
+
+      const loaded = await loadRazorpayScript();
+      if (!loaded) throw new Error("Payment checkout could not be loaded. Please retry.");
+
+      const options = {
+        key: data.keyId,
+        amount: data.amount,
+        currency: "INR",
+        order_id: data.razorpayOrderId,
+        name: "HappyWrap",
+        description: "Test payment — no money is charged",
+        prefill: {
+          name: form.name,
+          contact: form.phone
+        },
+        handler: async (payment) => {
+          try {
+            const verifyResponse = await fetch("/api/checkout/verify", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify(payment)
+            });
+            const verifyText = await verifyResponse.text();
+            let verified = {};
+            try { verified = verifyText ? JSON.parse(verifyText) : {}; } catch { verified = {}; }
+            if (!verifyResponse.ok) throw new Error(verified.error || "Payment verification failed.");
+            replaceCart([]);
+            setOrder({
+              code: verified.orderCode,
+              total: verified.total,
+              items: verified.items || []
+            });
+          } catch (verificationError) {
+            setError(verificationError.message);
+          }
+        },
+        modal: {
+          ondismiss: () => setError("Payment was dismissed. You can retry when ready.")
+        },
+        theme: {
+          color: "#009ea8"
+        }
+      };
+      const checkout = new window.Razorpay(options);
+      checkout.on("payment.failed", () => {
+        setError("Payment failed. Please retry.");
+      });
+      checkout.open();
     } catch (requestError) {
       setError(requestError.message);
     } finally {
@@ -49,18 +109,14 @@ export default function CheckoutPage() {
   }
 
   if (order) {
-    const itemLines = order.items.map((item) => `${item.quantity} × ${item.name}`).join("\n");
-    const message = `Hi HappyWrap! My order code is ${order.code}.\n\n${itemLines}\n\nTotal: ${formatPrice(order.total)}\n\nName: ${order.name}\nPhone: ${order.phone}\nAddress: ${order.address}, ${order.pincode}`;
-    const whatsappUrl = `https://wa.me/919787778647?text=${encodeURIComponent(message)}`;
     return (
       <main className="checkout-page">
         <section className="order-confirmation" aria-labelledby="confirmation-title">
-          <p className="eyebrow">Order saved</p>
+          <p className="eyebrow">Payment verified</p>
           <h1 id="confirmation-title">{order.code}</h1>
-          <p>Send this order on WhatsApp to start confirmation.</p>
+          <p>{order.items.map((item) => `${item.quantity} × ${item.name}`).join(", ")}</p>
           <div className="confirmation-total"><span>Current total</span><strong>{formatPrice(order.total)}</strong></div>
-          <p className="confirmation-warning">This order is confirmed only after HappyWrap replies. Delivery charge and payment are agreed on WhatsApp.</p>
-          <a className="button button-primary" href={whatsappUrl} target="_blank" rel="noopener noreferrer">Send order on WhatsApp <span aria-hidden="true">↗</span></a>
+          <p className="confirmation-warning"><strong>Test payment: no money was charged.</strong></p>
           <NavLink className="text-link" to="/shop">Continue shopping</NavLink>
         </section>
       </main>
@@ -85,6 +141,7 @@ export default function CheckoutPage() {
       <section className="checkout-heading">
         <p className="eyebrow">Guest checkout</p>
         <h1>Delivery details</h1>
+        <p className="test-mode-note">Test mode only: no real money is taken. Delivery charge is not included.</p>
       </section>
       <div className="checkout-layout">
         <form className="checkout-form" onSubmit={handleSubmit}>
@@ -93,13 +150,13 @@ export default function CheckoutPage() {
           <label>Phone (10–15 digits)<input value={form.phone} inputMode="tel" autoComplete="tel" pattern="[0-9]{10,15}" onChange={(event) => setForm({ ...form, phone: event.target.value })} required /></label>
           <label>Address<textarea value={form.address} autoComplete="street-address" onChange={(event) => setForm({ ...form, address: event.target.value })} required /></label>
           <label>Pincode<input value={form.pincode} inputMode="numeric" autoComplete="postal-code" pattern="[0-9]{5,6}" onChange={(event) => setForm({ ...form, pincode: event.target.value })} required /></label>
-          <button className="button button-primary" type="submit" disabled={loading}>{loading ? "Saving order…" : "Save order"}</button>
+          <button className="button button-primary" type="submit" disabled={loading}>{loading ? "Opening payment…" : "Pay with Razorpay test mode"}</button>
         </form>
         <aside className="cart-summary">
           <h2>Order summary</h2>
           {productItems.map((item) => <div key={item.key}><span>{item.quantity} × {item.name}</span><strong>{formatPrice(item.price * item.quantity)}</strong></div>)}
           <div><span>Subtotal</span><strong>{formatPrice(subtotal)}</strong></div>
-          <p>Delivery charge will be agreed on WhatsApp.</p>
+          <p>Delivery charge is not included.</p>
         </aside>
       </div>
     </main>

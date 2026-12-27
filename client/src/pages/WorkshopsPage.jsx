@@ -1,105 +1,180 @@
 import { useEffect, useState } from "react";
+import { NavLink, useParams } from "react-router-dom";
+
+function loadRazorpayScript() {
+  if (window.Razorpay) return Promise.resolve(true);
+  return new Promise((resolve) => {
+    const script = document.createElement("script");
+    script.src = "https://checkout.razorpay.com/v1/checkout.js";
+    script.onload = () => resolve(true);
+    script.onerror = () => resolve(false);
+    document.body.appendChild(script);
+  });
+}
+
+function formatPrice(paise) {
+  return new Intl.NumberFormat("en-IN", {
+    style: "currency",
+    currency: "INR",
+    maximumFractionDigits: 0
+  }).format(paise / 100);
+}
 
 export default function WorkshopsPage() {
+  const { slug } = useParams();
   const [workshops, setWorkshops] = useState([]);
+  const [workshop, setWorkshop] = useState(null);
+  const [seatsLeft, setSeatsLeft] = useState(null);
+  const [soldOut, setSoldOut] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
-  const [form, setForm] = useState({ workshopId: "", name: "", phone: "", seats: "1", message: "" });
-  const [enquiry, setEnquiry] = useState(null);
-  const [saving, setSaving] = useState(false);
+  const [form, setForm] = useState({ name: "", email: "", phone: "" });
+  const [success, setSuccess] = useState(null);
 
   useEffect(() => {
+    const controller = new AbortController();
     async function load() {
       setLoading(true);
       setError("");
       try {
-        const response = await fetch("/api/workshops");
+        const url = slug ? `/api/workshops/${encodeURIComponent(slug)}` : "/api/workshops";
+        const response = await fetch(url, { signal: controller.signal });
         const text = await response.text();
-        let data = {};
-        try { data = text ? JSON.parse(text) : {}; } catch { data = {}; }
+        const data = text ? JSON.parse(text) : {};
         if (!response.ok) throw new Error(data.error || "Could not load workshops.");
-        setWorkshops(data.workshops);
+        if (slug) {
+          setWorkshop(data.workshop);
+          setSoldOut(data.soldOut);
+          setSeatsLeft(data.seatsLeft);
+        } else {
+          setWorkshops(data.workshops || []);
+        }
       } catch (requestError) {
-        setError(requestError.message);
+        if (requestError.name !== "AbortError") setError(requestError.message);
       } finally {
         setLoading(false);
       }
     }
     load();
-  }, []);
+    return () => controller.abort();
+  }, [slug]);
 
-  async function handleSubmit(event) {
+  async function bookSeat(event) {
     event.preventDefault();
     setError("");
-    setSaving(true);
     try {
-      const response = await fetch("/api/enquiries", {
+      const response = await fetch("/api/bookings/workshop", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          type: "WORKSHOP",
-          ...form,
-          seats: Number(form.seats)
-        })
+        body: JSON.stringify({ workshopId: workshop.id, ...form })
       });
       const data = await response.json();
-      if (!response.ok) throw new Error(data.error || "Could not save the enquiry.");
-      setEnquiry(data.enquiry);
+      if (!response.ok) throw new Error(data.error || "Could not hold a seat.");
+      const loaded = await loadRazorpayScript();
+      if (!loaded) throw new Error("Payment checkout could not be loaded.");
+      const checkout = new window.Razorpay({
+        key: data.keyId,
+        amount: data.amount,
+        currency: "INR",
+        order_id: data.razorpayOrderId,
+        name: "HappyWrap",
+        description: "Test workshop booking",
+        prefill: { name: form.name, email: form.email, contact: form.phone },
+        handler: async (payment) => {
+          const verify = await fetch("/api/bookings/verify", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(payment)
+          });
+          const verified = await verify.json();
+          if (!verify.ok) throw new Error(verified.error || "Verification failed.");
+          setSuccess({ ...verified, workshop });
+        },
+        modal: { ondismiss: () => setError("Payment was dismissed. You can retry.") },
+        theme: { color: "#009ea8" }
+      });
+      checkout.on("payment.failed", () => setError("Payment failed. Please retry."));
+      checkout.open();
     } catch (requestError) {
       setError(requestError.message);
-    } finally {
-      setSaving(false);
     }
   }
 
-  if (enquiry) {
-    const workshop = workshops.find((item) => item.id === enquiry.workshopId);
-    const details = enquiry.details;
-    const message = `Hi HappyWrap! I would like to book a workshop.\n\nWorkshop: ${workshop?.venue || enquiry.workshopId}\nName: ${details.name}\nPhone: ${details.phone}\nSeats: ${details.seats}\nMessage: ${details.message || "-"}`;
-    const whatsappUrl = `https://wa.me/919787778647?text=${encodeURIComponent(message)}`;
+  if (success) {
+    const message = `Hi HappyWrap! My workshop booking code is ${success.bookingCode}. Workshop: ${success.workshop.title || success.workshop.venue}. Name: ${success.customerName || form.name}.`;
     return (
-      <main className="booking-page">
+      <main className="workshop-detail-page">
         <section className="booking-confirmation">
-          <p className="eyebrow">Enquiry saved</p>
-          <h1>Workshop request saved</h1>
-          <p>Send the summary on WhatsApp. Seats are confirmed only after HappyWrap confirms it.</p>
-          <a className="button button-primary" href={whatsappUrl} target="_blank" rel="noopener noreferrer">Send booking on WhatsApp <span aria-hidden="true">↗</span></a>
+          <p className="eyebrow">Booking confirmed</p>
+          <h1>{success.bookingCode}</h1>
+          <p>Test payment only — no money was charged.</p>
+          <a className="button button-primary" href={`https://wa.me/919787778647?text=${encodeURIComponent(message)}`} target="_blank" rel="noopener noreferrer">WhatsApp HappyWrap</a>
         </section>
       </main>
     );
   }
 
-  return (
-    <main className="booking-page">
-      <section className="booking-heading">
-        <p className="eyebrow">Learn and create</p>
-        <h1>Upcoming workshops</h1>
-      </section>
-      {loading && <p className="state-message" role="status">Loading workshops…</p>}
-      {error && <p className="form-error" role="alert">{error}</p>}
-      {!loading && !error && workshops.length === 0 && <p className="state-message">No upcoming workshops are listed yet.</p>}
-      {!loading && workshops.length > 0 && (
-        <div className="workshop-layout">
-          <div className="workshop-list">
-            {workshops.map((workshop) => (
-              <article className={form.workshopId === workshop.id ? "active" : ""} key={workshop.id}>
-                <button type="button" onClick={() => setForm({ ...form, workshopId: workshop.id })}>
-                  <span>{new Date(workshop.date).toLocaleDateString("en-IN", { dateStyle: "medium" })}</span>
-                  <h2>{workshop.venue}</h2>
-                  <p>{workshop.seats} seats · ₹{(workshop.price / 100).toFixed(2)}</p>
-                </button>
-              </article>
+  if (loading) return <main className="workshop-page"><p className="state-message" role="status">Loading workshops…</p></main>;
+  if (error) return <main className="workshop-page"><p className="state-message form-error" role="alert">{error}</p></main>;
+
+  if (!slug) {
+    return (
+      <main className="workshop-page">
+        <nav className="breadcrumb" aria-label="Breadcrumb"><NavLink to="/">Home</NavLink><span>/</span><span>Workshop</span></nav>
+        <section className="workshop-heading">
+          <p className="eyebrow">Learn and create</p>
+          <h1>Upcoming workshops</h1>
+        </section>
+        {workshops.length === 0 ? (
+          <p className="state-message">No upcoming workshops are listed yet.</p>
+        ) : (
+          <div className="workshop-card-list">
+            {workshops.map((item) => (
+              <NavLink className="workshop-card" to={`/workshops/${item.slug}`} key={item.id}>
+                <div>{item.posterImage ? <img src={item.posterImage} alt="" /> : <span aria-hidden="true">WORKSHOP</span>}</div>
+                <h2>{item.title || item.venue}</h2>
+                <p>{new Date(item.date).toLocaleDateString("en-IN", { dateStyle: "medium"})}</p>
+              </NavLink>
             ))}
           </div>
-          <form className="booking-form" onSubmit={handleSubmit}>
-            <label>Name<input value={form.name} autoComplete="name" onChange={(event) => setForm({ ...form, name: event.target.value })} required /></label>
-            <label>Phone<input value={form.phone} inputMode="tel" pattern="[0-9]{10,15}" onChange={(event) => setForm({ ...form, phone: event.target.value })} required /></label>
-            <label>Seats<input type="number" min="1" max="100" value={form.seats} onChange={(event) => setForm({ ...form, seats: event.target.value })} required /></label>
-            <label>Message<textarea value={form.message} onChange={(event) => setForm({ ...form, message: event.target.value })} /></label>
-            <button className="button button-primary" type="submit" disabled={!form.workshopId || saving}>{saving ? "Saving…" : "Save workshop enquiry"}</button>
-          </form>
+        )}
+      </main>
+    );
+  }
+
+  if (!workshop) return <main className="workshop-page"><p className="state-message form-error">Workshop not found.</p></main>;
+
+  return (
+    <main className="workshop-detail-page">
+      <nav className="breadcrumb" aria-label="Breadcrumb"><NavLink to="/">Home</NavLink><span>/</span><NavLink to="/workshops">Workshop</NavLink></nav>
+      <section className="workshop-detail-grid">
+        <div className="workshop-poster">
+          {workshop.posterImage ? <img src={workshop.posterImage} alt={workshop.title || workshop.venue} /> : <span>WORKSHOP</span>}
         </div>
-      )}
+        <div className="workshop-info">
+          <h1>{workshop.title || workshop.venue}</h1>
+          <p className="workshop-description">{workshop.description}</p>
+          <div className="workshop-info-grid">
+            <article><span>Date</span><strong>{new Date(workshop.date).toLocaleDateString("en-IN", { dateStyle: "medium"})}</strong></article>
+            <article><span>Time</span><strong>{workshop.startTime || "To be confirmed"}{workshop.endTime ? ` – ${workshop.endTime}` : ""}</strong></article>
+            <article><span>Venue</span><strong>{workshop.venue}</strong></article>
+            <article><span>Price</span><strong>{formatPrice(workshop.price)}</strong></article>
+          </div>
+          {soldOut ? (
+            <div className="book-seat-card sold-out"><h2>Sold out</h2><p>{Math.max(0, seatsLeft || 0)} seats left</p></div>
+          ) : (
+            <form className="book-seat-card" onSubmit={bookSeat}>
+              <h2>Book Your Seat</h2>
+              {error && <p className="form-error" role="alert">{error}</p>}
+              <label>Your Name<input value={form.name} autoComplete="name" onChange={(event) => setForm({ ...form, name: event.target.value })} required /></label>
+              <label>Email Address<input type="email" value={form.email} autoComplete="email" onChange={(event) => setForm({ ...form, email: event.target.value })} required /></label>
+              <label>WhatsApp Number<input inputMode="tel" pattern="[0-9]{10,15}" value={form.phone} onChange={(event) => setForm({ ...form, phone: event.target.value })} required /></label>
+              <button className="button button-primary" type="submit">Book Live Session • {formatPrice(workshop.price)}</button>
+              <small>Test payment only. No real money is charged.</small>
+            </form>
+          )}
+        </div>
+      </section>
     </main>
   );
 }

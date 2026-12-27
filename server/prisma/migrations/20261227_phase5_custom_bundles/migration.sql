@@ -1,0 +1,9 @@
+ALTER TABLE "OrderItem"
+ALTER COLUMN "productId" DROP NOT NULL,
+ADD COLUMN "bundleId" TEXT,
+ADD COLUMN "bundleSize" "MagnetSize",
+ADD COLUMN "bundlePieces" INTEGER,
+ADD COLUMN "bundlePrice" INTEGER;
+
+ALTER TABLE "Upload"
+ADD COLUMN "order" INTEGER NOT NULL DEFAULT 0;

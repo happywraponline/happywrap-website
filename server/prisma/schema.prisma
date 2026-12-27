@@ -33,10 +33,55 @@ enum EnquiryStatus {
   CANCELLED
 }
 
+enum PaymentStatus {
+  PENDING
+  PAID
+  FAILED
+  CANCELLED
+  NEEDS_ATTENTION
+}
+
+enum CategoryOrderMode {
+  CART
+  WHATSAPP
+}
+
+enum MagnetTheme {
+  RELIGION
+  CHARACTERS
+  QUOTE
+  OTHERS
+}
+
+enum MagnetSize {
+  SQUARE_50
+  RECTANGLE_63_89
+}
+
+enum BookingType {
+  WORKSHOP
+  EVENT
+}
+
+enum BookingStatus {
+  PENDING
+  PAID
+  CANCELLED
+  NEEDS_ATTENTION
+}
+
+enum EventSlot {
+  MORNING
+  EVENING
+  ENTIRE_DAY
+}
+
 model Category {
   id        String    @id @default(cuid())
   name      String
   slug      String    @unique
+  sortOrder Int       @default(0)
+  orderMode CategoryOrderMode @default(CART)
   active    Boolean   @default(true)
   createdAt DateTime  @default(now())
   updatedAt DateTime  @updatedAt
@@ -53,13 +98,40 @@ model Product {
   stockMode   StockMode       @default(MADE_TO_ORDER)
   stock       Int             @default(0)
   needsPhoto  Boolean         @default(false)
+  magnetTheme MagnetTheme?
   active      Boolean         @default(true)
   createdAt   DateTime        @default(now())
   updatedAt   DateTime        @updatedAt
   category    Category        @relation(fields: [categoryId], references: [id])
   options     ProductOption[]
   images      ProductImage[]
+  variants    ProductVariant[]
   orderItems  OrderItem[]
+}
+
+model ProductVariant {
+  id        String  @id @default(cuid())
+  productId String
+  label     String
+  price     Int
+  stock     Int     @default(0)
+  active    Boolean @default(true)
+  product   Product @relation(fields: [productId], references: [id], onDelete: Cascade)
+
+  @@index([productId, active])
+}
+
+model MagnetBundle {
+  id          String     @id @default(cuid())
+  size        MagnetSize
+  pieces      Int
+  price       Int        @default(0)
+  shippingFee Int        @default(0)
+  active      Boolean    @default(false)
+  order       Int        @default(0)
+
+  @@unique([size, pieces])
+  @@index([size, active, order])
 }
 
 model ProductOption {
@@ -84,9 +156,22 @@ model Upload {
   id            String    @id @default(cuid())
   publicId      String    @unique
   createdAt     DateTime  @default(now())
-  deleteAfterAt DateTime
+  deleteAfterAt DateTime?
   orderItemId   String?
+  order         Int       @default(0)
   orderItem     OrderItem? @relation(fields: [orderItemId], references: [id])
+}
+
+model ApiRateLimit {
+  id         String   @id @default(cuid())
+  key        String
+  action     String
+  windowStart DateTime
+  count      Int      @default(0)
+  updatedAt  DateTime @updatedAt
+
+  @@unique([key, action])
+  @@index([windowStart])
 }
 
 model Order {
@@ -97,7 +182,11 @@ model Order {
   address       String
   pincode       String
   status        OrderStatus @default(NEW)
+  paymentStatus PaymentStatus @default(PENDING)
+  razorpayOrderId String?  @unique
+  razorpayPaymentId String?
   total         Int
+  stockReduced  Boolean    @default(false)
   deliveredAt   DateTime?
   cancelledAt   DateTime?
   createdAt     DateTime    @default(now())
@@ -108,19 +197,31 @@ model Order {
 model OrderItem {
   id          String   @id @default(cuid())
   orderId     String
-  productId   String
+  productId   String?
+  variantId   String?
+  variantLabel String?
+  bundleId    String?
+  bundleSize  MagnetSize?
+  bundlePieces Int?
+  bundlePrice Int?
   name        String
   price       Int
   quantity    Int
   options     Json
   order       Order    @relation(fields: [orderId], references: [id], onDelete: Cascade)
-  product     Product  @relation(fields: [productId], references: [id])
+  product     Product? @relation(fields: [productId], references: [id])
   uploads     Upload[]
 }
 
 model Workshop {
   id        String   @id @default(cuid())
+  title     String   @default("Workshop")
+  slug      String   @unique @default(cuid())
+  description String @default("")
+  posterImage String @default("")
   date      DateTime
+  startTime String   @default("")
+  endTime   String   @default("")
   venue     String
   seats     Int
   price     Int
@@ -128,6 +229,83 @@ model Workshop {
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
   enquiries Enquiry[]
+  bookings  Booking[]
+}
+
+model Booking {
+  id            String        @id @default(cuid())
+  code          String        @unique
+  type          BookingType
+  workshopId    String?
+  workshop      Workshop?     @relation(fields: [workshopId], references: [id])
+  customerName  String
+  email         String
+  phone         String
+  details       Json
+  total         Int
+  advance       Int           @default(0)
+  balance       Int           @default(0)
+  paymentStatus PaymentStatus @default(PENDING)
+  bookingStatus BookingStatus @default(PENDING)
+  razorpayOrderId String?     @unique
+  razorpayPaymentId String?
+  holdExpiresAt DateTime
+  createdAt     DateTime      @default(now())
+  updatedAt     DateTime      @updatedAt
+  slots         EventSlotHold[]
+
+  @@index([type, workshopId, bookingStatus])
+}
+
+model EventSettings {
+  id              String   @id @default("default")
+  advancePercent  Int      @default(90)
+  travelFee       Int      @default(0)
+  baseCity        String   @default("")
+  extraPiecePrice Int      @default(0)
+  eventTypes      Json     @default("[]")
+  faq             Json     @default("[]")
+  blockedDates    Json     @default("[]")
+  updatedAt       DateTime @updatedAt
+  packages        EventPackage[]
+}
+
+model EventPackage {
+  id        String @id @default(cuid())
+  settingsId String @default("default")
+  size      MagnetSize
+  label     String
+  active    Boolean @default(false)
+  order     Int @default(0)
+  settings  EventSettings @relation(fields: [settingsId], references: [id])
+  tiers     EventTier[]
+
+  @@unique([settingsId, size])
+  @@index([settingsId, active, order])
+}
+
+model EventTier {
+  id        String @id @default(cuid())
+  packageId String
+  label     String
+  minPieces Int
+  maxPieces Int?
+  pricePerPiece Int
+  active    Boolean @default(true)
+  package   EventPackage @relation(fields: [packageId], references: [id], onDelete: Cascade)
+
+  @@index([packageId, active])
+}
+
+model EventSlotHold {
+  id        String @id @default(cuid())
+  date      DateTime
+  slot      EventSlot
+  bookingId String
+  booking   Booking @relation(fields: [bookingId], references: [id], onDelete: Cascade)
+
+  @@unique([date, slot])
+  @@index([date, slot])
 }
 
 model Enquiry {
