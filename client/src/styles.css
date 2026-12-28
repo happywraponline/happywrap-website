@@ -160,7 +160,7 @@ button, a { -webkit-tap-highlight-color: transparent; }
 .bundle-size-switch { display: grid; grid-template-columns: repeat(2, minmax(0, 260px)); justify-content: center; gap: 8px; margin: 24px auto 34px; }
 .bundle-size-switch button { min-height: 46px; border: 1px solid var(--line); border-radius: 999px; background: var(--paper); color: var(--brown); font-weight: 800; cursor: pointer; }
 .bundle-size-switch button.active { border-color: var(--teal); background: var(--teal); color: white; }
-.bundle-layout { display: grid; grid-template-columns: 1.25fr .75fr; gap: 38px; align-items: start; max-width: 1120px; margin: 0 auto; }
+  .bundle-layout { display: grid; grid-template-columns: 1fr; gap: 24px; align-items: start; max-width: 1120px; margin: 0 auto; }
 .upload-column { min-width: 0; }
 .photo-dropzone { position: relative; min-height: 300px; display: grid; place-items: center; border: 1px dashed #d8aaa1; border-radius: 14px; background: var(--paper); text-align: center; }
 .photo-dropzone.active { border-color: var(--teal); background: #edf8f7; }
@@ -179,7 +179,10 @@ button, a { -webkit-tap-highlight-color: transparent; }
 .failed-mark { background: #ffe1d6; color: #8b3a22; }
 .empty-slot { min-height: 190px; display: grid; place-items: center; border: 1px dashed var(--line); border-radius: 12px; background: var(--paper); color: #aaa096; cursor: pointer; }
 .empty-slot span { width: 38px; height: 38px; display: grid; place-items: center; border-radius: 50%; background: #f4f0ea; font-size: 22px; }
-.bundle-sidebar { position: sticky; top: 100px; border: 1px solid var(--line); border-radius: 16px; background: var(--paper); padding: 18px; }
+  .bundle-sidebar { position: static; grid-row: 1; border: 1px solid var(--line); border-radius: 16px; background: var(--paper); padding: 18px; }
+  .upload-column { grid-row: 2; }
+  .bundle-checkout-sidebar { grid-row: 3; }
+  .selected-bundle-summary { margin: 10px 0 0; color: var(--teal); font-weight: 800; }
 .bundle-sidebar h2 { margin: 0 0 12px; font-family: "Nunito", sans-serif; font-size: 20px; }
 .bundle-options { display: grid; gap: 7px; }
 .bundle-option { min-height: 58px; display: grid; grid-template-columns: 18px 1fr auto; align-items: center; gap: 10px; border: 1px solid var(--line); border-radius: 10px; padding: 8px 10px; cursor: pointer; }
@@ -359,6 +362,8 @@ button, a { -webkit-tap-highlight-color: transparent; }
 .event-package-title h3 { margin:0; font-family:"Nunito"; }
 .event-package-title button { border:0; background:transparent; color:var(--orange); font-size:20px; cursor:pointer; }
 .event-tier { display:flex; justify-content:space-between; gap:12px; border-bottom:1px solid var(--line); padding:10px 0; font-size:12px; }
+.event-tier > span { display:grid; gap:3px; }
+.event-tier small,.event-package-size { color:var(--muted); font-size:11px; }
 .event-package-grid article>p { color:var(--muted); font-size:11px; }
 .event-layout { display:grid; grid-template-columns:1.25fr .75fr; gap:24px; align-items:start; }
 .event-form-column { display:grid; gap:14px; }
@@ -441,6 +446,27 @@ button, a { -webkit-tap-highlight-color: transparent; }
 .photo-view-dialog>div { display:flex; justify-content:space-between; align-items:center; gap:12px; margin-top:12px; }
 .photo-view-dialog code { overflow-wrap:anywhere; }
 .photo-dialog-close { position:absolute; right:12px; top:12px; z-index:2; width:44px; height:44px; border:0; border-radius:50%; background:white; color:var(--brown); font-size:28px; cursor:pointer; }
+.measure-control { display:grid; grid-template-columns:minmax(0,1fr) 72px auto; align-items:center; gap:6px; }
+.measure-control input[type="number"] { width:72px; min-height:38px; border:1px solid var(--line); border-radius:8px; background:white; padding:6px; text-align:center; }
+.bundle-size-choice { display:grid; grid-template-columns:1fr 1fr; gap:8px; border:0; margin:0 0 16px; padding:0; }
+.bundle-size-choice legend { margin-bottom:8px; font-size:12px; font-weight:800; }
+.bundle-size-choice label { min-height:48px; display:flex; align-items:center; gap:8px; border:1px solid var(--line); border-radius:10px; background:white; padding:8px; cursor:pointer; }
+.bundle-size-choice label.active { border-color:var(--teal); background:#f0fafa; }
+.account-link { margin-left:4px; }
+.account-page { min-height:620px; display:grid; grid-template-columns:minmax(280px,.8fr) 1.2fr; gap:24px; padding:70px 9%; }
+.account-auth { max-width:460px; display:grid; align-content:start; gap:14px; border:1px solid var(--line); border-radius:18px; background:var(--paper); padding:24px; }
+.account-auth h1,.account-profile h1 { margin:0; font-family:"Nunito"; font-size:44px; letter-spacing:-.04em; }
+.account-auth form { display:grid; gap:12px; }
+.account-auth label { display:grid; gap:6px; font-size:12px; font-weight:800; }
+.account-auth input { min-height:46px; border:1px solid var(--line); border-radius:9px; padding:10px 12px; }
+.google-button { min-height:46px; border:1px solid var(--line); border-radius:999px; background:white; color:var(--brown); font-weight:800; cursor:pointer; }
+.account-mode { border:0; background:transparent; color:var(--teal); cursor:pointer; justify-self:start; }
+.account-profile { border:1px solid var(--line); border-radius:18px; background:var(--paper); padding:24px; }
+.account-profile p { color:var(--muted); }
+.account-orders { border:1px solid var(--line); border-radius:18px; background:var(--paper); padding:24px; }
+.account-order-list { display:grid; gap:8px; }
+.account-order-list article { display:grid; grid-template-columns:1fr auto auto auto; align-items:center; gap:12px; border:1px solid var(--line); border-radius:12px; padding:12px; }
+.account-order-list p { margin:3px 0 0; color:var(--muted); font-size:11px; }
 .event-faq { max-width:760px; margin:70px auto 0; }
 .faq-list { display:grid; gap:8px; }
 .faq-list article { border:1px solid var(--line); border-radius:10px; background:var(--paper); }
@@ -569,6 +595,8 @@ button, a { -webkit-tap-highlight-color: transparent; }
   .photo-stat-grid { grid-template-columns:repeat(2,minmax(0,1fr)); }
   .photo-search-bar { grid-template-columns:1fr; }
   .photo-library-grid { grid-template-columns:repeat(2,minmax(0,1fr)); }
+  .account-page { grid-template-columns:1fr; padding:54px 7%; }
+  .account-order-list article { grid-template-columns:1fr 1fr; }
 }
 
 @media (prefers-reduced-motion: reduce) {

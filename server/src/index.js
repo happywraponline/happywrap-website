@@ -11,6 +11,7 @@ import { PrismaClient } from "@prisma/client";
 import { v2 as cloudinary } from "cloudinary";
 import { z } from "zod";
 import Razorpay from "razorpay";
+import { createClient } from "@supabase/supabase-js";
 import {
   calculateOrderTotal,
   hasEnoughStock,
@@ -27,6 +28,21 @@ const cookieSecret = process.env.COOKIE_SECRET || "development-only-change-this-
 const csrfSecret = process.env.CSRF_SECRET || cookieSecret;
 const sessionCookie = "happywrap_session";
 const csrfCookie = "happywrap_csrf";
+const supabaseUrl = process.env.SUPABASE_URL;
+const supabaseAnonKey = process.env.SUPABASE_ANON_KEY;
+
+async function getCustomerFromRequest(request, accessToken) {
+  if (!supabaseUrl || !supabaseAnonKey) return null;
+  const authorization = request.get("authorization");
+  const token = accessToken || (authorization?.startsWith("Bearer ")
+    ? authorization.slice(7)
+    : null);
+  if (!token) return null;
+  const supabase = createClient(supabaseUrl, supabaseAnonKey);
+  const { data, error } = await supabase.auth.getUser(token);
+  if (error || !data.user) return null;
+  return data.user;
+}
 
 app.use(cors({
   origin: process.env.CLIENT_URL || "http://localhost:5173",
@@ -314,19 +330,37 @@ app.get(["/api/health", "/api/health/"], async (_request, response) => {
   }
 });
 
+app.get("/api/account/me", async (request, response) => {
+  const customer = await getCustomerFromRequest(request);
+  if (!customer) return response.status(401).json({ error: "Please sign in." });
+  response.json({
+    user: {
+      id: customer.id,
+      email: customer.email,
+      name: customer.user_metadata?.full_name || customer.user_metadata?.name || customer.email
+    }
+  });
+});
+
+app.get("/api/account/orders", async (request, response) => {
+  const customer = await getCustomerFromRequest(request);
+  if (!customer) return response.status(401).json({ error: "Please sign in." });
+  const orders = await prisma.order.findMany({
+    where: {
+      OR: [
+        { userId: customer.id },
+        { customerEmail: customer.email }
+      ]
+    },
+    orderBy: { createdAt: "desc" },
+    include: { items: true }
+  });
+  response.json({ orders });
+});
+
 app.get("/api/categories", async (_request, response) => {
   const categories = await prisma.category.findMany({
-    where: {
-      active: true,
-      slug: {
-        in: [
-          "fridge-magnets",
-          "personalised-gifts",
-          "3d-printed-gifts",
-          "machines-and-materials"
-        ]
-      }
-    },
+    where: { active: true },
     orderBy: { sortOrder: "asc" },
     include: { _count: { select: { products: { where: { active: true } } } } }
   });
@@ -401,6 +435,23 @@ function createOrderCode() {
   return `HW-${suffix}`;
 }
 
+async function createCustomerOrderCode() {
+  const now = new Date();
+  const ist = new Date(now.toLocaleString("en-US", { timeZone: "Asia/Kolkata" }));
+  const dd = String(ist.getDate()).padStart(2, "0");
+  const mm = String(ist.getMonth() + 1).padStart(2, "0");
+  const yy = String(ist.getFullYear()).slice(-2);
+  const start = new Date(ist);
+  start.setHours(0, 0, 0, 0);
+  const end = new Date(start);
+  end.setDate(end.getDate() + 1);
+  const count = await prisma.order.count({
+    where: { createdAt: { gte: start, lt: end } }
+  });
+  const sequence = String(count + 1).padStart(2, "0");
+  return `OID${dd}${mm}${yy}${sequence}`;
+}
+
 app.post("/api/orders", (_request, response) => {
   response.status(410).json({ error: "Use /api/checkout for test-mode Razorpay payment." });
 });
@@ -415,6 +466,7 @@ app.post("/api/orders/deprecated", async (request, response) => {
   });
   const schema = z.object({
     name: z.string().trim().min(2).max(100),
+    email: z.string().trim().email().max(254).optional(),
     phone: z.string().trim().regex(/^[0-9]{10,15}$/),
     address: z.string().trim().min(5).max(500),
     pincode: z.string().trim().regex(/^[0-9]{5,6}$/),
@@ -476,11 +528,11 @@ app.post("/api/orders/deprecated", async (request, response) => {
 
   const total = calculateOrderTotal(parsed.data.items, productMap);
 
-  let code = createOrderCode();
+  let code = await createCustomerOrderCode();
   for (let attempt = 0; attempt < 5; attempt += 1) {
     const exists = await prisma.order.findUnique({ where: { code } });
     if (!exists) break;
-    code = createOrderCode();
+    code = await createCustomerOrderCode();
   }
 
   let order;
@@ -489,6 +541,8 @@ app.post("/api/orders/deprecated", async (request, response) => {
       const created = await transaction.order.create({
         data: {
           code,
+          userId: customer?.id || null,
+          customerEmail: customer?.email || parsed.data.email || null,
           name: parsed.data.name,
           phone: parsed.data.phone,
           address: parsed.data.address,
@@ -559,6 +613,8 @@ app.post("/api/checkout", async (request, response) => {
   });
   const schema = z.object({
     name: z.string().trim().min(2).max(100),
+    email: z.string().trim().email().max(254).optional(),
+    accessToken: z.string().min(1).optional(),
     phone: z.string().trim().regex(/^[0-9]{10,15}$/),
     address: z.string().trim().min(5).max(500),
     pincode: z.string().trim().regex(/^[0-9]{5,6}$/),
@@ -566,6 +622,11 @@ app.post("/api/checkout", async (request, response) => {
   });
   const parsed = schema.safeParse(request.body);
   if (!parsed.success) return response.status(400).json({ error: "Please check the checkout details." });
+
+  const customer = await getCustomerFromRequest(request, parsed.data.accessToken);
+  if (parsed.data.accessToken && !customer) {
+    return response.status(401).json({ error: "Please sign in again." });
+  }
 
   const productItems = parsed.data.items.filter((item) => item.productId);
   const bundleItems = parsed.data.items.filter((item) => item.bundleId);
@@ -639,10 +700,10 @@ app.post("/api/checkout", async (request, response) => {
         ? 0
         : Math.max(...bundleItems.map((item) => bundleMap.get(item.bundleId).shippingFee)));
   const total = productTotal + bundleTotal + shippingFee;
-  let code = createOrderCode();
+  let code = await createCustomerOrderCode();
   for (let attempt = 0; attempt < 5; attempt += 1) {
     if (!await prisma.order.findUnique({ where: { code } })) break;
-    code = createOrderCode();
+    code = await createCustomerOrderCode();
   }
 
   let order;
@@ -1199,13 +1260,19 @@ const categorySchema = z.object({
   name: z.string().trim().min(1).max(80),
   active: z.boolean().optional().default(true),
   sortOrder: z.number().int().min(0).max(1000).optional(),
-  orderMode: z.enum(["CART", "WHATSAPP"]).optional()
+  orderMode: z.enum(["CART", "WHATSAPP"]).optional(),
+  showInHome: z.boolean().optional(),
+  imagePublicId: z.string().trim().max(255).optional()
 });
 
 app.post("/api/admin/categories", requireAdmin, requireCsrf, async (request, response) => {
   const parsed = categorySchema.safeParse(request.body);
   if (!parsed.success) return response.status(400).json({ error: "Invalid category details." });
   try {
+    if (parsed.data.showInHome) {
+      const count = await prisma.category.count({ where: { showInHome: true, active: true } });
+      if (count >= 3) return response.status(409).json({ error: "Only three categories can show on the Home page." });
+    }
     const slug = await generateUniqueSlug(prisma.category, parsed.data.name);
     const category = await prisma.category.create({ data: { ...parsed.data, slug } });
     response.status(201).json({ category });
@@ -1218,11 +1285,53 @@ app.patch("/api/admin/categories/:id", requireAdmin, requireCsrf, async (request
   const parsed = categorySchema.partial().safeParse(request.body);
   if (!parsed.success) return response.status(400).json({ error: "Invalid category details." });
   try {
+    if (parsed.data.showInHome) {
+      const count = await prisma.category.count({
+        where: { showInHome: true, active: true, id: { not: request.params.id } }
+      });
+      if (count >= 3) return response.status(409).json({ error: "Only three categories can show on the Home page." });
+    }
     const category = await prisma.category.update({
       where: { id: request.params.id },
       data: parsed.data
     });
     response.json({ category });
+  } catch {
+    response.status(404).json({ error: "Category not found." });
+  }
+});
+
+app.post("/api/admin/categories/:id/duplicate", requireAdmin, requireCsrf, async (request, response) => {
+  try {
+    const category = await prisma.category.findUnique({ where: { id: request.params.id }, include: { products: true } });
+    if (!category) return response.status(404).json({ error: "Category not found." });
+    const slug = await generateUniqueSlug(prisma.category, `${category.name} Copy`);
+    const duplicate = await prisma.category.create({
+      data: {
+        name: `${category.name} Copy`,
+        slug,
+        sortOrder: category.sortOrder,
+        orderMode: category.orderMode,
+        showInHome: false,
+        imagePublicId: category.imagePublicId,
+        active: false
+      }
+    });
+    response.status(201).json({ category: duplicate });
+  } catch {
+    response.status(500).json({ error: "Could not duplicate category." });
+  }
+});
+
+app.delete("/api/admin/categories/:id", requireAdmin, requireCsrf, async (request, response) => {
+  const productCount = await prisma.product.count({ where: { categoryId: request.params.id } });
+  if (productCount > 0) {
+    await prisma.category.update({ where: { id: request.params.id }, data: { active: false } });
+    return response.json({ hidden: true });
+  }
+  try {
+    await prisma.category.delete({ where: { id: request.params.id } });
+    response.status(204).end();
   } catch {
     response.status(404).json({ error: "Category not found." });
   }
@@ -1240,6 +1349,7 @@ const productSchema = z.object({
   name: z.string().trim().min(1).max(160),
   description: z.string().trim().max(5000).default(""),
   price: z.number().int().min(0),
+  compareAtPrice: z.number().int().min(0).nullable().optional(),
   stockMode: z.enum(["IN_STOCK", "MADE_TO_ORDER"]).default("MADE_TO_ORDER"),
   stock: z.number().int().min(0).default(0),
   needsPhoto: z.boolean().default(false),
@@ -1275,6 +1385,50 @@ app.patch("/api/admin/products/:id", requireAdmin, requireCsrf, async (request, 
     response.json({ product });
   } catch {
     response.status(404).json({ error: "Product not found." });
+  }
+});
+
+app.post("/api/admin/products/:id/duplicate", requireAdmin, requireCsrf, async (request, response) => {
+  try {
+    const product = await prisma.product.findUnique({
+      where: { id: request.params.id },
+      include: { variants: true, images: true }
+    });
+    if (!product) return response.status(404).json({ error: "Product not found." });
+    const slug = await generateUniqueSlug(prisma.product, `${product.name} Copy`);
+    const duplicate = await prisma.product.create({
+      data: {
+        categoryId: product.categoryId,
+        name: `${product.name} Copy`,
+        slug,
+        description: product.description,
+        price: product.price,
+        compareAtPrice: product.compareAtPrice,
+        stockMode: product.stockMode,
+        stock: product.stock,
+        needsPhoto: product.needsPhoto,
+        magnetTheme: product.magnetTheme,
+        active: false,
+        variants: {
+          create: product.variants.map((variant) => ({
+            label: variant.label,
+            price: variant.price,
+            compareAtPrice: variant.compareAtPrice,
+            stock: variant.stock,
+            active: variant.active
+          }))
+        },
+        images: {
+          create: product.images.map((image) => ({
+            publicId: image.publicId,
+            order: image.order
+          }))
+        }
+      }
+    });
+    response.status(201).json({ product: duplicate });
+  } catch {
+    response.status(500).json({ error: "Could not duplicate product." });
   }
 });
 
@@ -1319,6 +1473,7 @@ app.post("/api/admin/products/:id/variants", requireAdmin, requireCsrf, async (r
   const schema = z.object({
     label: z.string().trim().min(1).max(80),
     price: z.number().int().min(0),
+    compareAtPrice: z.number().int().min(0).nullable().optional(),
     stock: z.number().int().min(0),
     active: z.boolean().default(true)
   });
@@ -1386,20 +1541,28 @@ app.post("/api/admin/upload/signature", requireAdmin, requireCsrf, (request, res
 
 app.get("/api/admin/orders", requireAdmin, async (request, response) => {
   const search = z.string().trim().max(100).optional().parse(request.query.search);
-  const orders = await prisma.order.findMany({
-    where: search ? {
+  const page = z.coerce.number().int().min(1).max(100000).optional().parse(request.query.page) || 1;
+  const limit = z.coerce.number().int().min(1).max(100).optional().parse(request.query.limit) || 24;
+  const where = search ? {
       OR: [
         { code: { contains: search, mode: "insensitive" } },
         { phone: { contains: search } }
       ]
-    } : undefined,
+    } : undefined;
+  const [total, orders] = await Promise.all([
+    prisma.order.count({ where }),
+    prisma.order.findMany({
+      where,
     orderBy: { createdAt: "desc" },
+    skip: (page - 1) * limit,
+    take: limit,
     include: {
       items: {
         include: { uploads: true }
       }
     }
-  });
+    })
+  ]);
 
   const data = orders.map((order) => ({
     ...order,
@@ -1419,7 +1582,7 @@ app.get("/api/admin/orders", requireAdmin, async (request, response) => {
       }))
     }))
   }));
-  response.json({ orders: data });
+  response.json({ orders: data, total, page, limit, pages: Math.max(1, Math.ceil(total / limit)) });
 });
 
 app.patch("/api/admin/orders/:id/status", requireAdmin, requireCsrf, async (request, response) => {
@@ -1974,6 +2137,44 @@ app.patch("/api/admin/bundles/:id", requireAdmin, requireCsrf, async (request, r
   }
 });
 
+app.post("/api/admin/bundles/:id/duplicate", requireAdmin, requireCsrf, async (request, response) => {
+  try {
+    const bundle = await prisma.magnetBundle.findUnique({ where: { id: request.params.id } });
+    if (!bundle) return response.status(404).json({ error: "Bundle not found." });
+    let duplicatePieces = bundle.pieces;
+    let duplicate;
+    for (let candidate = 1; candidate <= 1000; candidate += 1) {
+      duplicate = await prisma.magnetBundle.findUnique({
+        where: { size_pieces: { size: bundle.size, pieces: duplicatePieces } }
+      });
+      if (!duplicate) break;
+      duplicatePieces += 1;
+    }
+    duplicate = await prisma.magnetBundle.create({
+      data: {
+        size: bundle.size,
+        pieces: duplicatePieces,
+        price: bundle.price,
+        shippingFee: bundle.shippingFee,
+        active: false,
+        order: bundle.order + 1
+      }
+    });
+    response.status(201).json({ bundle: duplicate });
+  } catch {
+    response.status(500).json({ error: "Could not duplicate bundle." });
+  }
+});
+
+app.delete("/api/admin/bundles/:id", requireAdmin, requireCsrf, async (request, response) => {
+  try {
+    await prisma.magnetBundle.delete({ where: { id: request.params.id } });
+    response.status(204).end();
+  } catch {
+    response.status(404).json({ error: "Bundle not found." });
+  }
+});
+
 app.get("/api/admin/events", requireAdmin, async (_request, response) => {
   const settings = await prisma.eventSettings.findUnique({
     where: { id: "default" },
@@ -2143,6 +2344,7 @@ app.post("/api/admin/workshops", requireAdmin, requireCsrf, async (request, resp
     title: z.string().trim().min(1).max(160).optional(),
     description: z.string().max(5000).optional(),
     posterImage: z.string().trim().max(500).optional(),
+    posterPublicId: z.string().trim().max(255).optional(),
     date: z.string().datetime(),
     startTime: z.string().trim().max(20).optional(),
     endTime: z.string().trim().max(20).optional(),
@@ -2159,6 +2361,7 @@ app.post("/api/admin/workshops", requireAdmin, requireCsrf, async (request, resp
       slug: await generateUniqueSlug(prisma.workshop, parsed.data.title || parsed.data.venue),
       description: parsed.data.description || "",
       posterImage: parsed.data.posterImage || "",
+      posterPublicId: parsed.data.posterPublicId || "",
       date: new Date(parsed.data.date),
       startTime: parsed.data.startTime || "",
       endTime: parsed.data.endTime || "",
@@ -2177,6 +2380,7 @@ app.patch("/api/admin/workshops/:id", requireAdmin, requireCsrf, async (request,
     slug: z.string().trim().min(1).max(160).optional(),
     description: z.string().max(5000).optional(),
     posterImage: z.string().trim().max(500).optional(),
+    posterPublicId: z.string().trim().max(255).optional(),
     date: z.string().datetime().optional(),
     startTime: z.string().trim().max(20).optional(),
     endTime: z.string().trim().max(20).optional(),
@@ -2193,6 +2397,47 @@ app.patch("/api/admin/workshops/:id", requireAdmin, requireCsrf, async (request,
       data: {
         ...parsed.data,
         ...(parsed.data.date ? { date: new Date(parsed.data.date) } : {})
+      }
+    });
+
+    app.post("/api/admin/workshops/:id/duplicate", requireAdmin, requireCsrf, async (request, response) => {
+      try {
+        const workshop = await prisma.workshop.findUnique({ where: { id: request.params.id } });
+        if (!workshop) return response.status(404).json({ error: "Workshop not found." });
+        const slug = await generateUniqueSlug(prisma.workshop, `${workshop.title} Copy`);
+        const duplicate = await prisma.workshop.create({
+          data: {
+            title: `${workshop.title} Copy`,
+            slug,
+            description: workshop.description,
+            posterImage: workshop.posterImage,
+            posterPublicId: workshop.posterPublicId,
+            date: workshop.date,
+            startTime: workshop.startTime,
+            endTime: workshop.endTime,
+            venue: workshop.venue,
+            seats: workshop.seats,
+            price: workshop.price,
+            active: false
+          }
+        });
+        response.status(201).json({ workshop: duplicate });
+      } catch {
+        response.status(500).json({ error: "Could not duplicate workshop." });
+      }
+    });
+
+    app.delete("/api/admin/workshops/:id", requireAdmin, requireCsrf, async (request, response) => {
+      const bookingCount = await prisma.booking.count({ where: { workshopId: request.params.id } });
+      if (bookingCount > 0) {
+        await prisma.workshop.update({ where: { id: request.params.id }, data: { active: false } });
+        return response.json({ hidden: true });
+      }
+      try {
+        await prisma.workshop.delete({ where: { id: request.params.id } });
+        response.status(204).end();
+      } catch {
+        response.status(404).json({ error: "Workshop not found." });
       }
     });
 

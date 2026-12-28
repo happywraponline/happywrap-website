@@ -183,11 +183,16 @@ function PageState({ loading, error }) {
 function Orders({ api }) {
   const [orders, setOrders] = useState([]);
   const [search, setSearch] = useState("");
+  const [page, setPage] = useState(1);
+  const [pages, setPages] = useState(1);
   const [error, setError] = useState("");
-  async function load() {
+  async function load(nextPage = page) {
     try {
-      const data = await api(`/admin/orders${search ? `?search=${encodeURIComponent(search)}` : ""}`);
+      const params = new URLSearchParams({ page: String(nextPage), limit: "24" });
+      if (search) params.set("search", search);
+      const data = await api(`/admin/orders?${params.toString()}`);
       setOrders(data.orders);
+      setPages(data.pages || 1);
     } catch (requestError) { setError(requestError.message); }
   }
   useEffect(() => { load(); }, []);
@@ -201,7 +206,7 @@ function Orders({ api }) {
     <>
       <PageHeader title="Orders" />
       {error && <p className="form-error" role="alert">{error}</p>}
-      <form className="admin-inline-form" onSubmit={(event) => { event.preventDefault(); load(); }}>
+      <form className="admin-inline-form" onSubmit={(event) => { event.preventDefault(); setPage(1); load(1); }}>
         <label>Search<input value={search} onChange={(event) => setSearch(event.target.value)} /></label>
         <button type="button" className="button button-primary" onClick={load}>Search</button>
       </form>
@@ -213,13 +218,18 @@ function Orders({ api }) {
           </article>
         ))}
       </div>
+      {pages > 1 && <nav className="photo-pagination" aria-label="Order pages">
+        <button type="button" disabled={page <= 1} onClick={() => { const next = page - 1; setPage(next); load(next); }}>Previous</button>
+        <span>Page {page} of {pages}</span>
+        <button type="button" disabled={page >= pages} onClick={() => { const next = page + 1; setPage(next); load(next); }}>Next</button>
+      </nav>}
     </>
   );
 }
 
 function Categories({ api }) {
   const [items, setItems] = useState([]);
-  const [form, setForm] = useState({ name: "", sortOrder: "1", orderMode: "CART", active: true });
+  const [form, setForm] = useState({ name: "", sortOrder: "1", orderMode: "CART", active: true, showInHome: false, imagePublicId: "" });
   const [error, setError] = useState("");
   async function load() {
     try { setItems((await api("/admin/categories")).categories); } catch (requestError) { setError(requestError.message); }
@@ -233,15 +243,41 @@ function Categories({ api }) {
         name: form.name,
         sortOrder: Number(form.sortOrder),
         orderMode: form.orderMode,
-        active: form.active
+        active: form.active,
+        showInHome: form.showInHome,
+        imagePublicId: form.imagePublicId
       }) });
-      setForm({ name: "", sortOrder: "1", orderMode: "CART", active: true });
+      setForm({ name: "", sortOrder: "1", orderMode: "CART", active: true, showInHome: false, imagePublicId: "" });
       load();
     } catch (requestError) { setError(requestError.message); }
   }
   async function update(item, patch) {
-    await api(`/admin/categories/${item.id}`, { method: "PATCH", body: JSON.stringify(patch) });
-    load();
+    try { await api(`/admin/categories/${item.id}`, { method: "PATCH", body: JSON.stringify(patch) }); await load(); }
+    catch (requestError) { setError(requestError.message); }
+  }
+  async function uploadCategoryImage(file) {
+    if (!file) return;
+    try {
+      const signature = await api("/admin/upload/signature", { method: "POST", body: JSON.stringify({ folder: "happywrap/categories" }) });
+      const formData = new FormData();
+      formData.append("file", file);
+      formData.append("timestamp", String(signature.timestamp));
+      formData.append("api_key", signature.apiKey);
+      formData.append("signature", signature.signature);
+      formData.append("folder", signature.folder);
+      const response = await fetch(`https://api.cloudinary.com/v1_1/${signature.cloudName}/image/upload`, { method: "POST", body: formData });
+      const upload = await response.json();
+      if (!response.ok) throw new Error(upload.error?.message || "Category image upload failed.");
+      setForm((current) => ({ ...current, imagePublicId: upload.public_id }));
+    } catch (requestError) { setError(requestError.message); }
+  }
+  async function duplicate(item) {
+    try { await api(`/admin/categories/${item.id}/duplicate`, { method: "POST" }); await load(); }
+    catch (requestError) { setError(requestError.message); }
+  }
+  async function remove(item) {
+    try { await api(`/admin/categories/${item.id}`, { method: "DELETE" }); await load(); }
+    catch (requestError) { setError(requestError.message); }
   }
   return (
     <>
@@ -251,13 +287,34 @@ function Categories({ api }) {
         <label>Name<input value={form.name} onChange={(event) => setForm({ ...form, name: event.target.value })} required /></label>
         <label>Order<input type="number" min="0" value={form.sortOrder} onChange={(event) => setForm({ ...form, sortOrder: event.target.value })} /></label>
         <label>Order mode<select value={form.orderMode} onChange={(event) => setForm({ ...form, orderMode: event.target.value })}><option value="CART">CART</option><option value="WHATSAPP">WHATSAPP</option></select></label>
+        <label>Category image<input type="file" accept="image/jpeg,image/png,image/webp" onChange={(event) => uploadCategoryImage(event.target.files?.[0])} /></label>
+        <label className="check-label"><input type="checkbox" checked={form.showInHome} onChange={(event) => setForm({ ...form, showInHome: event.target.checked })} />Show on Home</label>
         <button className="button button-primary" type="submit">Add category</button>
       </form>
       <div className="admin-list">
         {items.map((item) => (
           <article key={item.id}>
             <div><strong>{item.name}</strong><p>{item.slug} · order {item.sortOrder} · {item.orderMode}</p></div>
+            <label>Name<input aria-label={`Name for ${item.name}`} defaultValue={item.name} onBlur={(event) => { if (event.target.value.trim() && event.target.value.trim() !== item.name) update(item, { name: event.target.value.trim() }); }} /></label>
+            <label>Order<input aria-label={`Order for ${item.name}`} type="number" min="0" defaultValue={item.sortOrder} onBlur={(event) => { const sortOrder = Number(event.target.value); if (sortOrder !== item.sortOrder) update(item, { sortOrder }); }} /></label>
+            <label>Order mode<select value={item.orderMode} onChange={(event) => update(item, { orderMode: event.target.value })}><option value="CART">Cart</option><option value="WHATSAPP">WhatsApp enquiry</option></select></label>
             <label>Active<select value={String(item.active)} onChange={(event) => update(item, { active: event.target.value === "true" })}><option value="true">Active</option><option value="false">Hidden</option></select></label>
+            <label>Home<select value={String(item.showInHome)} onChange={(event) => update(item, { showInHome: event.target.value === "true" })}><option value="true">Shown</option><option value="false">Hidden</option></select></label>
+            <label>Replace image<input type="file" accept="image/jpeg,image/png,image/webp" onChange={async (event) => {
+              const file = event.target.files?.[0];
+              if (!file) return;
+              try {
+                const signature = await api("/admin/upload/signature", { method: "POST", body: JSON.stringify({ folder: "happywrap/categories" }) });
+                const formData = new FormData();
+                formData.append("file", file); formData.append("timestamp", String(signature.timestamp)); formData.append("api_key", signature.apiKey); formData.append("signature", signature.signature); formData.append("folder", signature.folder);
+                const response = await fetch(`https://api.cloudinary.com/v1_1/${signature.cloudName}/image/upload`, { method: "POST", body: formData });
+                const upload = await response.json();
+                if (!response.ok) throw new Error(upload.error?.message || "Category image upload failed.");
+                await update(item, { imagePublicId: upload.public_id });
+              } catch (requestError) { setError(requestError.message); }
+            }} /></label>
+            <button type="button" onClick={() => duplicate(item)}>Duplicate</button>
+            <button type="button" className="delete-button" onClick={() => remove(item)}>Delete</button>
           </article>
         ))}
       </div>
@@ -267,10 +324,12 @@ function Categories({ api }) {
 
 function Products({ api }) {
   const [items, setItems] = useState([]);
+  const [search, setSearch] = useState("");
+  const [page, setPage] = useState(1);
   const [categories, setCategories] = useState([]);
   const [error, setError] = useState("");
   const [form, setForm] = useState({
-    name: "", categoryId: "", description: "", price: "", stockMode: "MADE_TO_ORDER",
+    name: "", categoryId: "", description: "", price: "", compareAtPrice: "", stockMode: "MADE_TO_ORDER",
     stock: "0", needsPhoto: false, magnetTheme: "", active: true
   });
   async function load() {
@@ -290,16 +349,25 @@ function Products({ api }) {
         body: JSON.stringify({
           ...form,
           price: Number(form.price) * 100,
+          compareAtPrice: form.compareAtPrice === "" ? null : Number(form.compareAtPrice) * 100,
           stock: Number(form.stock),
           magnetTheme: form.magnetTheme || null
         })
       });
-      setForm({ name: "", categoryId: "", description: "", price: "", stockMode: "MADE_TO_ORDER", stock: "0", needsPhoto: false, magnetTheme: "", active: true });
+      setForm({ name: "", categoryId: "", description: "", price: "", compareAtPrice: "", stockMode: "MADE_TO_ORDER", stock: "0", needsPhoto: false, magnetTheme: "", active: true });
       load();
     } catch (requestError) { setError(requestError.message); }
   }
   async function hide(item) {
     try { await api(`/admin/products/${item.id}`, { method: "DELETE" }); load(); } catch (requestError) { setError(requestError.message); }
+  }
+  async function updateProduct(item, patch) {
+    try { await api(`/admin/products/${item.id}`, { method: "PATCH", body: JSON.stringify(patch) }); await load(); }
+    catch (requestError) { setError(requestError.message); }
+  }
+  async function duplicateProduct(item) {
+    try { await api(`/admin/products/${item.id}/duplicate`, { method: "POST" }); await load(); }
+    catch (requestError) { setError(requestError.message); }
   }
   async function uploadImage(productId, file) {
     if (!file) return;
@@ -327,21 +395,49 @@ function Products({ api }) {
         <label>Category<select value={form.categoryId} onChange={(event) => setForm({ ...form, categoryId: event.target.value })} required><option value="">Select category</option>{categories.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}</select></label>
         <label>Description<textarea value={form.description} onChange={(event) => setForm({ ...form, description: event.target.value })} /></label>
         <label>Price in INR<input type="number" min="0" value={form.price} onChange={(event) => setForm({ ...form, price: event.target.value })} required /></label>
+        <label>Compare-at / MRP in INR<input type="number" min="0" value={form.compareAtPrice} onChange={(event) => setForm({ ...form, compareAtPrice: event.target.value })} /></label>
         <label>Availability<select value={form.stockMode} onChange={(event) => setForm({ ...form, stockMode: event.target.value })}><option value="MADE_TO_ORDER">Made to order</option><option value="IN_STOCK">In stock</option></select></label>
         <label>Stock<input type="number" min="0" value={form.stock} onChange={(event) => setForm({ ...form, stock: event.target.value })} /></label>
         <label>Magnet theme<select value={form.magnetTheme} onChange={(event) => setForm({ ...form, magnetTheme: event.target.value })}><option value="">None</option>{["RELIGION","CHARACTERS","QUOTE","OTHERS"].map((item) => <option key={item}>{item}</option>)}</select></label>
         <label className="check-label"><input type="checkbox" checked={form.needsPhoto} onChange={(event) => setForm({ ...form, needsPhoto: event.target.checked })} />Needs customer photo</label>
         <button className="button button-primary" type="submit">Add product</button>
       </form>
+      <form className="admin-inline-form" onSubmit={(event) => { event.preventDefault(); setPage(1); }}>
+        <label>Search products<input value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Name or category" /></label>
+      </form>
+      {(() => {
+        const filtered = items.filter((item) =>
+          `${item.name} ${item.category.name}`.toLowerCase().includes(search.toLowerCase())
+        );
+        const pageSize = 12;
+        const pages = Math.max(1, Math.ceil(filtered.length / pageSize));
+        const visible = filtered.slice((page - 1) * pageSize, page * pageSize);
+        return (
+          <>
       <div className="admin-list">
-        {items.map((item) => (
+        {visible.map((item) => (
           <article key={item.id}>
             <div><strong>{item.name}</strong><p>{item.category.name} · ₹{(item.price / 100).toFixed(2)} · {item.active ? "Active" : "Hidden"}</p></div>
+            <label>Name<input aria-label={`Name for ${item.name}`} defaultValue={item.name} onBlur={(event) => { const name = event.target.value.trim(); if (name && name !== item.name) updateProduct(item, { name }); }} /></label>
+            <label>Price INR<input aria-label={`Price for ${item.name}`} type="number" min="0" defaultValue={(item.price / 100).toFixed(2)} onBlur={(event) => { const price = Math.round(Number(event.target.value) * 100); if (price !== item.price) updateProduct(item, { price }); }} /></label>
+            <label>Discounted price INR<input aria-label={`Discounted price for ${item.name}`} type="number" min="0" defaultValue={item.compareAtPrice ? (item.compareAtPrice / 100).toFixed(2) : ""} onBlur={(event) => { const compareAtPrice = event.target.value === "" ? null : Math.round(Number(event.target.value) * 100); if (compareAtPrice !== item.compareAtPrice) updateProduct(item, { compareAtPrice }); }} /></label>
+            <label>Active<select value={String(item.active)} onChange={(event) => updateProduct(item, { active: event.target.value === "true" })}><option value="true">Active</option><option value="false">Hidden</option></select></label>
             <label>Upload image<input type="file" accept="image/jpeg,image/png,image/heic,image/heif" onChange={(event) => uploadImage(item.id, event.target.files?.[0])} /></label>
+            <button type="button" onClick={() => duplicateProduct(item)}>Duplicate</button>
             <button type="button" className="delete-button" onClick={() => hide(item)}>Hide/delete</button>
           </article>
         ))}
       </div>
+      {pages > 1 && (
+        <nav className="photo-pagination" aria-label="Product pages">
+          <button type="button" disabled={page <= 1} onClick={() => setPage((value) => Math.max(1, value - 1))}>Previous</button>
+          <span>Page {page} of {pages}</span>
+          <button type="button" disabled={page >= pages} onClick={() => setPage((value) => Math.min(pages, value + 1))}>Next</button>
+        </nav>
+      )}
+          </>
+        );
+      })()}
     </>
   );
 }
@@ -349,7 +445,7 @@ function Products({ api }) {
 function Bundles({ api }) {
   const [items, setItems] = useState([]);
   const [error, setError] = useState("");
-  const [form, setForm] = useState({ size: "SQUARE_50", pieces: "2", price: "0", shippingFee: "0", active: false, order: "0" });
+  const [form, setForm] = useState({ size: "SQUARE_50", pieces: "20", price: "0", shippingFee: "0", active: true, order: "0" });
   async function load() { try { setItems((await api("/admin/bundles")).bundles); } catch (requestError) { setError(requestError.message); } }
   useEffect(() => { load(); }, []);
   async function submit(event) {
@@ -367,8 +463,22 @@ function Bundles({ api }) {
     } catch (requestError) { setError(requestError.message); }
   }
   async function update(item, patch) {
-    await api(`/admin/bundles/${item.id}`, { method: "PATCH", body: JSON.stringify(patch) });
-    load();
+    try {
+      await api(`/admin/bundles/${item.id}`, { method: "PATCH", body: JSON.stringify(patch) });
+      await load();
+    } catch (requestError) { setError(requestError.message); }
+  }
+  async function duplicate(item) {
+    try {
+      await api(`/admin/bundles/${item.id}/duplicate`, { method: "POST" });
+      await load();
+    } catch (requestError) { setError(requestError.message); }
+  }
+  async function remove(item) {
+    try {
+      await api(`/admin/bundles/${item.id}`, { method: "DELETE" });
+      await load();
+    } catch (requestError) { setError(requestError.message); }
   }
   return (
     <>
@@ -376,8 +486,8 @@ function Bundles({ api }) {
       {error && <p className="form-error" role="alert">{error}</p>}
       <form className="admin-inline-form" onSubmit={submit}>
         <label>Size<select value={form.size} onChange={(event) => setForm({ ...form, size: event.target.value })}><option value="SQUARE_50">Square 50 × 50 mm</option><option value="RECTANGLE_63_89">Rectangle 63.5 × 89 mm</option></select></label>
-        <label>Pieces<input type="number" min="1" value={form.pieces} onChange={(event) => setForm({ ...form, pieces: event.target.value })} /></label>
-        <label>Price INR<input type="number" min="0" value={form.price} onChange={(event) => setForm({ ...form, price: event.target.value })} /></label>
+        <label>Pieces<input type="number" min="1" max="100" value={form.pieces} onChange={(event) => setForm({ ...form, pieces: event.target.value })} /></label>
+        <label>Price INR<input type="number" min="1" value={form.price} onChange={(event) => setForm({ ...form, price: event.target.value })} /></label>
         <label>Shipping INR<input type="number" min="0" value={form.shippingFee} onChange={(event) => setForm({ ...form, shippingFee: event.target.value })} /></label>
         <label>Active<select value={String(form.active)} onChange={(event) => setForm({ ...form, active: event.target.value === "true" })}><option value="false">Inactive</option><option value="true">Active</option></select></label>
         <button className="button button-primary" type="submit">Save bundle</button>
@@ -386,7 +496,12 @@ function Bundles({ api }) {
         {items.map((item) => (
           <article key={item.id}>
             <div><strong>{item.size === "SQUARE_50" ? "Square" : "Rectangle"} · {item.pieces} pieces</strong><p>₹{(item.price/100).toFixed(2)} · Shipping ₹{(item.shippingFee/100).toFixed(2)}</p></div>
+            <label>Pieces<input aria-label={`Pieces for ${item.size} bundle`} type="number" min="1" max="100" defaultValue={item.pieces} onBlur={(event) => { const pieces = Number(event.target.value); if (pieces !== item.pieces) update(item, { pieces }); }} /></label>
+            <label>Price INR<input aria-label={`Price for ${item.size} bundle`} type="number" min="0" defaultValue={(item.price / 100).toFixed(2)} onBlur={(event) => update(item, { price: Math.round(Number(event.target.value) * 100) })} /></label>
+            <label>Shipping INR<input aria-label={`Shipping for ${item.size} bundle`} type="number" min="0" defaultValue={(item.shippingFee / 100).toFixed(2)} onBlur={(event) => update(item, { shippingFee: Math.round(Number(event.target.value) * 100) })} /></label>
             <label>Active<select value={String(item.active)} onChange={(event) => update(item, { active: event.target.value === "true" })}><option value="true">Active</option><option value="false">Inactive</option></select></label>
+            <button type="button" onClick={() => duplicate(item)}>Duplicate</button>
+            <button type="button" className="delete-button" onClick={() => remove(item)}>Delete</button>
           </article>
         ))}
       </div>
@@ -397,7 +512,23 @@ function Bundles({ api }) {
 function WorkshopsAdmin({ api }) {
   const [items, setItems] = useState([]);
   const [error, setError] = useState("");
-  const [form, setForm] = useState({ title: "", description: "", posterImage: "", date: "", startTime: "", endTime: "", venue: "Online", seats: "10", price: "0", active: true });
+  const [form, setForm] = useState({ title: "", description: "", posterImage: "", posterPublicId: "", date: "", startTime: "", endTime: "", venue: "Online", seats: "10", price: "0", active: true });
+  async function uploadPoster(file) {
+    if (!file) return;
+    try {
+      const signature = await api("/admin/upload/signature", { method: "POST", body: JSON.stringify({ folder: "happywrap/workshops" }) });
+      const formData = new FormData();
+      formData.append("file", file);
+      formData.append("timestamp", String(signature.timestamp));
+      formData.append("api_key", signature.apiKey);
+      formData.append("signature", signature.signature);
+      formData.append("folder", signature.folder);
+      const response = await fetch(`https://api.cloudinary.com/v1_1/${signature.cloudName}/image/upload`, { method: "POST", body: formData });
+      const upload = await response.json();
+      if (!response.ok) throw new Error(upload.error?.message || "Upload failed.");
+      setForm((current) => ({ ...current, posterPublicId: upload.public_id }));
+    } catch (requestError) { setError(requestError.message); }
+  }
   async function load() { try { setItems((await api("/admin/workshops")).workshops); } catch (requestError) { setError(requestError.message); } }
   useEffect(() => { load(); }, []);
   async function submit(event) {
@@ -407,6 +538,7 @@ function WorkshopsAdmin({ api }) {
         title: form.title,
         description: form.description,
         posterImage: form.posterImage,
+        posterPublicId: form.posterPublicId,
         date: new Date(form.date).toISOString(),
         startTime: form.startTime,
         endTime: form.endTime,
@@ -418,6 +550,18 @@ function WorkshopsAdmin({ api }) {
       load();
     } catch (requestError) { setError(requestError.message); }
   }
+  async function updateWorkshop(item, patch) {
+    try { await api(`/admin/workshops/${item.id}`, { method: "PATCH", body: JSON.stringify(patch) }); await load(); }
+    catch (requestError) { setError(requestError.message); }
+  }
+  async function duplicateWorkshop(item) {
+    try { await api(`/admin/workshops/${item.id}/duplicate`, { method: "POST" }); await load(); }
+    catch (requestError) { setError(requestError.message); }
+  }
+  async function deleteWorkshop(item) {
+    try { await api(`/admin/workshops/${item.id}`, { method: "DELETE" }); await load(); }
+    catch (requestError) { setError(requestError.message); }
+  }
   return (
     <>
       <PageHeader title="Workshops" />
@@ -425,7 +569,7 @@ function WorkshopsAdmin({ api }) {
       <form className="admin-card admin-product-form" onSubmit={submit}>
         <label>Title<input value={form.title} onChange={(event) => setForm({ ...form, title: event.target.value })} required /></label>
         <label>Description<textarea value={form.description} onChange={(event) => setForm({ ...form, description: event.target.value })} /></label>
-        <label>Poster image URL<input value={form.posterImage} onChange={(event) => setForm({ ...form, posterImage: event.target.value })} /></label>
+        <label>Workshop poster image<input type="file" accept="image/jpeg,image/png,image/heic,image/heif" onChange={(event) => uploadPoster(event.target.files?.[0])} /></label>
         <label>Date and time<input type="datetime-local" value={form.date} onChange={(event) => setForm({ ...form, date: event.target.value })} required /></label>
         <label>Start time<input value={form.startTime} onChange={(event) => setForm({ ...form, startTime: event.target.value })} /></label>
         <label>End time<input value={form.endTime} onChange={(event) => setForm({ ...form, endTime: event.target.value })} /></label>
@@ -434,7 +578,15 @@ function WorkshopsAdmin({ api }) {
         <label>Price INR<input type="number" min="0" value={form.price} onChange={(event) => setForm({ ...form, price: event.target.value })} /></label>
         <button className="button button-primary" type="submit">Add workshop</button>
       </form>
-      <div className="admin-list">{items.map((item) => <article key={item.id}><div><strong>{item.title || item.venue}</strong><p>{new Date(item.date).toLocaleString("en-IN")} · {item.seats} seats · ₹{(item.price/100).toFixed(2)}</p></div></article>)}</div>
+      <div className="admin-list">{items.map((item) => <article key={item.id}>
+        <div><strong>{item.title || item.venue}</strong><p>{new Date(item.date).toLocaleString("en-IN")} · {item.seats} seats · ₹{(item.price/100).toFixed(2)}</p></div>
+        <label>Title<input aria-label={`Title for ${item.title}`} defaultValue={item.title} onBlur={(event) => { const title = event.target.value.trim(); if (title && title !== item.title) updateWorkshop(item, { title }); }} /></label>
+        <label>Price INR<input type="number" min="0" defaultValue={(item.price / 100).toFixed(2)} onBlur={(event) => { const price = Math.round(Number(event.target.value) * 100); if (price !== item.price) updateWorkshop(item, { price }); }} /></label>
+        <label>Seats<input type="number" min="1" defaultValue={item.seats} onBlur={(event) => { const seats = Number(event.target.value); if (seats !== item.seats) updateWorkshop(item, { seats }); }} /></label>
+        <label>Active<select value={String(item.active)} onChange={(event) => updateWorkshop(item, { active: event.target.value === "true" })}><option value="true">Active</option><option value="false">Hidden</option></select></label>
+        <button type="button" onClick={() => duplicateWorkshop(item)}>Duplicate</button>
+        <button type="button" className="delete-button" onClick={() => deleteWorkshop(item)}>Delete</button>
+      </article>)}</div>
     </>
   );
 }

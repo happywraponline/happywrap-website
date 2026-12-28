@@ -9,6 +9,8 @@ import CartPage from "./pages/CartPage";
 import CheckoutPage from "./pages/CheckoutPage";
 import EventsPage from "./pages/EventsPage";
 import WorkshopsPage from "./pages/WorkshopsPage";
+import AccountPage from "./pages/AccountPage";
+import { useAccount } from "./AccountContext";
 
 function Header() {
   const [open, setOpen] = useState(false);
@@ -16,6 +18,7 @@ function Header() {
   const bookingsRef = useRef(null);
   const location = useLocation();
   const { itemCount } = useCart();
+  const { session } = useAccount();
   const bookingsActive = location.pathname === "/events" || location.pathname === "/workshops";
 
   useEffect(() => {
@@ -88,6 +91,7 @@ function Header() {
           <span>Cart</span>
           {itemCount > 0 && <b className="cart-badge" aria-hidden="true">{itemCount}</b>}
         </NavLink>
+        <NavLink to="/account" className="account-link">{session ? "Account" : "Sign in"}</NavLink>
       </nav>
     </header>
   );
@@ -112,10 +116,19 @@ function Footer() {
 }
 
 function Home() {
-  const categories = [
-    { name: "Fridge Magnets", text: "Keep favourite moments close.", className: "category-magnets", icon: "▣", path: "/shop/fridge-magnets" },
-    { name: "Personalised Gifts", text: "Made one of a kind, just for them.", className: "category-gifts", icon: "♡", path: "/shop/personalised-gifts" },
-    { name: "3D Printed Gifts", text: "Creative ideas, shaped in 3D.", className: "category-print", icon: "⌂", path: "/shop/3d-printed-gifts" }
+  const [categories, setCategories] = useState([]);
+  useEffect(() => {
+    fetch("/api/categories")
+      .then((response) => response.json())
+      .then((data) => {
+        setCategories((data.categories || []).filter((category) => category.showInHome).slice(0, 3));
+      })
+      .catch(() => setCategories([]));
+  }, []);
+  const categoryStyles = [
+    ["category-magnets", "▣"],
+    ["category-gifts", "♡"],
+    ["category-print", "⌂"]
   ];
 
   return (
@@ -159,10 +172,12 @@ function Home() {
           <p className="section-intro">From keepsakes to craft supplies, discover something that feels just right.</p>
         </div>
         <div className="category-grid">
-          {categories.map((category) => (
-            <NavLink className="category-card" to={category.path} key={category.name}>
-              <div className={`category-art ${category.className}`}>
-                <span aria-hidden="true">{category.icon}</span>
+          {categories.map((category, index) => (
+            <NavLink className="category-card" to={`/shop/${category.slug}`} key={category.id}>
+              <div className={`category-art ${categoryStyles[index]?.[0] || "category-gifts"}`}>
+                {category.imagePublicId
+                  ? <img src={`https://res.cloudinary.com/${import.meta.env.VITE_CLOUDINARY_CLOUD_NAME}/image/upload/f_auto,q_auto,w_900/${category.imagePublicId}`} alt="" />
+                  : <span aria-hidden="true">{categoryStyles[index]?.[1] || "✦"}</span>}
               </div>
               <div className="card-bottom">
                 <div>
@@ -251,6 +266,7 @@ export default function App() {
         <Route path="/workshops/:slug" element={<WorkshopsPage />} />
         <Route path="/cart" element={<CartPage />} />
         <Route path="/checkout" element={<CheckoutPage />} />
+        <Route path="/account" element={<AccountPage />} />
         <Route path="/admin/*" element={<AdminPage />} />
         <Route path="*" element={<Placeholder title="Page not found" />} />
       </Routes>

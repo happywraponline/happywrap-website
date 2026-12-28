@@ -20,6 +20,13 @@ function formatPrice(paise) {
   }).format(paise / 100);
 }
 
+function workshopPosterUrl(workshop) {
+  if (workshop.posterPublicId) {
+    return `https://res.cloudinary.com/${import.meta.env.VITE_CLOUDINARY_CLOUD_NAME}/image/upload/f_auto,q_auto,w_1200/${workshop.posterPublicId}`;
+  }
+  return workshop.posterImage || "";
+}
+
 export default function WorkshopsPage() {
   const { slug } = useParams();
   const [workshops, setWorkshops] = useState([]);
@@ -131,7 +138,7 @@ export default function WorkshopsPage() {
           <div className="workshop-card-list">
             {workshops.map((item) => (
               <NavLink className="workshop-card" to={`/workshops/${item.slug}`} key={item.id}>
-                <div>{item.posterImage ? <img src={item.posterImage} alt="" /> : <span aria-hidden="true">WORKSHOP</span>}</div>
+                <div>{workshopPosterUrl(item) ? <img src={workshopPosterUrl(item)} alt="" /> : <span aria-hidden="true">WORKSHOP</span>}</div>
                 <h2>{item.title || item.venue}</h2>
                 <p>{new Date(item.date).toLocaleDateString("en-IN", { dateStyle: "medium"})}</p>
               </NavLink>
@@ -149,7 +156,7 @@ export default function WorkshopsPage() {
       <nav className="breadcrumb" aria-label="Breadcrumb"><NavLink to="/">Home</NavLink><span>/</span><NavLink to="/workshops">Workshop</NavLink></nav>
       <section className="workshop-detail-grid">
         <div className="workshop-poster">
-          {workshop.posterImage ? <img src={workshop.posterImage} alt={workshop.title || workshop.venue} /> : <span>WORKSHOP</span>}
+          {workshopPosterUrl(workshop) ? <img src={workshopPosterUrl(workshop)} alt={workshop.title || workshop.venue} /> : <span>WORKSHOP</span>}
         </div>
         <div className="workshop-info">
           <h1>{workshop.title || workshop.venue}</h1>

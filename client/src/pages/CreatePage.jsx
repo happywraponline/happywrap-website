@@ -43,16 +43,15 @@ function clamp(value, min, max) {
 }
 
 function drawCroppedPhoto(context, photo, frameWidth, frameHeight) {
-  const crop = photo.crop || { x: 0, y: 0, zoom: 1, rotation: 0 };
-  const scaledWidth = photo.width * crop.zoom;
-  const scaledHeight = photo.height * crop.zoom;
+  const crop = photo.crop || { x: 0, y: 0, zoom: 0, rotation: 0, background: "#fffaf5" };
+  const zoomScale = Math.max(0.2, 1 + (Number(crop.zoom) || 0) / 100);
   const angle = crop.rotation * Math.PI / 180;
   const cos = Math.abs(Math.cos(angle));
   const sin = Math.abs(Math.sin(angle));
   const coverScale = Math.max(
     (frameWidth + 2 * frameHeight * sin) / photo.width,
     (frameHeight + 2 * frameWidth * sin) / photo.height
-  ) * crop.zoom;
+  ) * zoomScale;
   const drawWidth = photo.width * coverScale;
   const drawHeight = photo.height * coverScale;
   const rotatedWidth = drawWidth * cos + drawHeight * sin;
@@ -62,6 +61,8 @@ function drawCroppedPhoto(context, photo, frameWidth, frameHeight) {
   const x = clamp(crop.x, -1, 1) * maxX;
   const y = clamp(crop.y, -1, 1) * maxY;
 
+  context.fillStyle = crop.background || "#fffaf5";
+  context.fillRect(0, 0, frameWidth, frameHeight);
   context.save();
   context.translate(frameWidth / 2 + x, frameHeight / 2 + y);
   context.rotate(angle);
@@ -118,11 +119,12 @@ export default function CreatePage() {
   }, [sizeId]);
 
   function defaultCrop() {
-    return { x: 0, y: 0, zoom: 1, rotation: 0 };
+    return { x: 0, y: 0, zoom: 0, rotation: 0, background: "#fffaf5" };
   }
 
   async function addFiles(fileList) {
     const incoming = Array.from(fileList || []);
+    const added = [];
     setError("");
     for (const file of incoming) {
       if (!/\.(jpe?g|png|hei(c|f))$/i.test(file.name) && !["image/jpeg", "image/png", "image/heic", "image/heif"].includes(file.type)) {
@@ -135,7 +137,7 @@ export default function CreatePage() {
       }
       try {
         const decoded = await decodePhoto(file);
-        setPhotos((current) => [...current, {
+        const photo = {
           id: makeId(),
           name: file.name,
           image: decoded.image,
@@ -145,10 +147,15 @@ export default function CreatePage() {
           uploadId: null,
           uploadStatus: "Ready",
           ready: true
-        }]);
+        };
+        added.push(photo);
       } catch {
         setError("A HEIC photo could not be decoded. Please use a JPG or PNG copy.");
       }
+    }
+    if (added.length) {
+      setPhotos((current) => [...current, ...added]);
+      openCrop(added[0]);
     }
   }
 
@@ -159,7 +166,11 @@ export default function CreatePage() {
   }
 
   function duplicateRemaining() {
-    if (!selectedBundle || photos.length >= selectedBundle.pieces) return;
+    if (!selectedBundle) return;
+    if (photos.length >= selectedBundle.pieces) {
+      setError("The bundle already has the maximum number of photos.");
+      return;
+    }
     if (photos.length === 0) {
       setError("Add at least one photo before filling duplicates.");
       return;
@@ -260,7 +271,7 @@ export default function CreatePage() {
     const frameHeight = size.id === "SQUARE_50" ? 600 : 714;
     canvas.width = frameWidth;
     canvas.height = frameHeight;
-    context.fillStyle = "#fffaf5";
+  context.fillStyle = crop.background || "#fffaf5";
     context.fillRect(0, 0, frameWidth, frameHeight);
     drawCroppedPhoto(context, { ...photo, crop: cropDraft }, frameWidth, frameHeight);
   }, [cropPhotoId, cropDraft, photos, size]);
@@ -411,21 +422,6 @@ export default function CreatePage() {
         <h1>{size.badge}</h1>
       </section>
 
-      <div className="bundle-size-switch" role="radiogroup" aria-label="Magnet size">
-        {SIZE_OPTIONS.map((option) => (
-          <button
-            type="button"
-            role="radio"
-            aria-checked={sizeId === option.id}
-            className={sizeId === option.id ? "active" : ""}
-            key={option.id}
-            onClick={() => changeSize(option.id)}
-          >
-            {option.name}
-          </button>
-        ))}
-      </div>
-
       <section className="bundle-layout">
         <div className="upload-column">
           <div
@@ -442,20 +438,21 @@ export default function CreatePage() {
             <input
               id="photo-upload"
               type="file"
+              disabled={!selectedBundle}
               accept="image/jpeg,image/png,image/heic,image/heif,.heic,.heif"
               multiple
               onChange={(event) => addFiles(event.target.files)}
             />
-            <label htmlFor="photo-upload">
+            <label htmlFor={selectedBundle ? "photo-upload" : undefined}>
               <span className="upload-icon" aria-hidden="true">⇧</span>
               <strong>Upload Photos</strong>
               <small>Click or drag and drop · up to 30 MB each</small>
             </label>
             {selectedBundle && <b className="photo-counter">{photos.length}/{selectedBundle.pieces}</b>}
           </div>
-          {remaining > 0 && photos.length > 0 && (
+          {photos.length > 0 && (
             <button type="button" className="duplicate-button" onClick={duplicateRemaining}>
-              Fill remaining {remaining} with duplicates
+              {remaining > 0 ? `Fill remaining ${remaining} with duplicates` : "Duplicate photos"}
             </button>
           )}
 
@@ -482,7 +479,7 @@ export default function CreatePage() {
                 </div>
               </article>
             ))}
-            {selectedBundle && Array.from({ length: Math.max(0, selectedBundle.pieces - photos.length) }).slice(0, 6).map((_, index) => (
+            {selectedBundle && Array.from({ length: Math.max(0, selectedBundle.pieces - photos.length) }).map((_, index) => (
               <label className="empty-slot" htmlFor="photo-upload" key={`empty-${index}`}>
                 <span aria-hidden="true">+</span>
               </label>
@@ -491,6 +488,15 @@ export default function CreatePage() {
         </div>
 
         <aside className="bundle-sidebar">
+          <fieldset className="bundle-size-choice">
+            <legend>Choose size</legend>
+            {SIZE_OPTIONS.map((option) => (
+              <label className={sizeId === option.id ? "active" : ""} key={option.id}>
+                <input type="radio" name="bundle-size" checked={sizeId === option.id} onChange={() => changeSize(option.id)} />
+                <span>{option.name}</span>
+              </label>
+            ))}
+          </fieldset>
           <h2>Select your bundle</h2>
           {bundles.length === 0 ? (
             <p className="form-error">No bundles are available for this size yet.</p>
@@ -565,10 +571,21 @@ export default function CreatePage() {
             </div>
             {lowResolution && <p className="resolution-warning">Below 300 DPI for this selected size.</p>}
             <div className="crop-controls">
-              <label>Move left/right<input type="range" min="-1" max="1" step="0.02" value={cropDraft.x} onChange={(event) => setCropDraft({ ...cropDraft, x: Number(event.target.value) })} /></label>
-              <label>Move up/down<input type="range" min="-1" max="1" step="0.02" value={cropDraft.y} onChange={(event) => setCropDraft({ ...cropDraft, y: Number(event.target.value) })} /></label>
-              <label>Zoom<input type="range" min="1" max="3" step="0.05" value={cropDraft.zoom} onChange={(event) => setCropDraft({ ...cropDraft, zoom: Number(event.target.value) })} /></label>
-              <label>Rotate<input type="range" min="-180" max="180" step="1" value={cropDraft.rotation} onChange={(event) => setCropDraft({ ...cropDraft, rotation: Number(event.target.value) })} /></label>
+              <label>Move left/right
+                <span className="measure-control"><input type="range" min="-1" max="1" step="0.02" value={cropDraft.x} onChange={(event) => setCropDraft({ ...cropDraft, x: Number(event.target.value) })} /><input type="number" min="-1" max="1" step="0.01" value={cropDraft.x} onChange={(event) => setCropDraft({ ...cropDraft, x: clamp(Number(event.target.value), -1, 1) })} /></span>
+              </label>
+              <label>Move up/down
+                <span className="measure-control"><input type="range" min="-1" max="1" step="0.02" value={cropDraft.y} onChange={(event) => setCropDraft({ ...cropDraft, y: Number(event.target.value) })} /><input type="number" min="-1" max="1" step="0.01" value={cropDraft.y} onChange={(event) => setCropDraft({ ...cropDraft, y: clamp(Number(event.target.value), -1, 1) })} /></span>
+              </label>
+              <label>Zoom
+                <span className="measure-control"><input type="range" min="-100" max="300" step="1" value={cropDraft.zoom} onChange={(event) => setCropDraft({ ...cropDraft, zoom: Number(event.target.value) })} /><input type="number" min="-100" max="300" step="1" value={cropDraft.zoom} onChange={(event) => setCropDraft({ ...cropDraft, zoom: clamp(Number(event.target.value), -100, 300) })} /><span>%</span></span>
+              </label>
+              <label>Rotate
+                <span className="measure-control"><input type="range" min="-180" max="180" step="1" value={cropDraft.rotation} onChange={(event) => setCropDraft({ ...cropDraft, rotation: Number(event.target.value) })} /><input type="number" min="-180" max="180" step="1" value={cropDraft.rotation} onChange={(event) => setCropDraft({ ...cropDraft, rotation: clamp(Number(event.target.value), -180, 180) })} /><span>°</span></span>
+              </label>
+              <label>Background color for zoom out
+                <input type="color" value={cropDraft.background || "#fffaf5"} onChange={(event) => setCropDraft({ ...cropDraft, background: event.target.value })} />
+              </label>
             </div>
             <div className="crop-actions">
               <button type="button" className="text-link" onClick={() => setCropDraft(defaultCrop())}>Reset</button>
