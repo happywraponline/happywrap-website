@@ -1,6 +1,8 @@
 import { useState } from "react";
 import { NavLink } from "react-router-dom";
 import { useCart } from "../CartContext";
+import { getSupabaseAccessToken } from "../supabase";
+import { useAccount } from "../AccountContext";
 
 function formatPrice(paise) {
   return new Intl.NumberFormat("en-IN", {
@@ -12,12 +14,19 @@ function formatPrice(paise) {
 
 export default function CheckoutPage() {
   const { items: cart, replaceCart } = useCart();
-  const [form, setForm] = useState({ name: "", phone: "", address: "", pincode: "" });
+  const { session } = useAccount();
+  const [form, setForm] = useState({
+    name: session?.user?.user_metadata?.full_name || "",
+    email: session?.user?.email || "",
+    phone: "",
+    address: "",
+    pincode: ""
+  });
   const [order, setOrder] = useState(null);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
-  const productItems = cart.filter((item) => item.productId && item.orderMode !== "WHATSAPP");
-  const subtotal = productItems.reduce((sum, item) => sum + item.price * item.quantity, 0);
+  const checkoutItems = cart.filter((item) => (item.productId || item.bundleId) && item.orderMode !== "WHATSAPP");
+  const subtotal = checkoutItems.reduce((sum, item) => sum + (item.price + (item.shippingFee || 0)) * item.quantity, 0);
 
   function loadRazorpayScript() {
     if (window.Razorpay) return Promise.resolve(true);
@@ -40,9 +49,10 @@ export default function CheckoutPage() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           ...form,
-          items: productItems.map((item) => ({
-            productId: item.productId,
-            variantId: item.variantId,
+          accessToken: await getSupabaseAccessToken(),
+          items: checkoutItems.map((item) => ({
+            ...(item.productId ? { productId: item.productId } : { bundleId: item.bundleId, uploadIds: item.uploadIds || [] }),
+            ...(item.variantId ? { variantId: item.variantId } : {}),
             quantity: item.quantity,
             options: item.options || {},
             ...(item.uploadId ? { uploadId: item.uploadId } : {})
@@ -66,6 +76,7 @@ export default function CheckoutPage() {
         description: "Test payment — no money is charged",
         prefill: {
           name: form.name,
+          email: form.email,
           contact: form.phone
         },
         handler: async (payment) => {
@@ -123,7 +134,7 @@ export default function CheckoutPage() {
     );
   }
 
-  if (productItems.length === 0) {
+  if (checkoutItems.length === 0) {
     return (
       <main className="checkout-page">
         <section className="order-confirmation">
@@ -147,6 +158,7 @@ export default function CheckoutPage() {
         <form className="checkout-form" onSubmit={handleSubmit}>
           {error && <p className="form-error" role="alert">{error}</p>}
           <label>Name<input value={form.name} autoComplete="name" onChange={(event) => setForm({ ...form, name: event.target.value })} required /></label>
+          <label>Email<input type="email" value={form.email} autoComplete="email" onChange={(event) => setForm({ ...form, email: event.target.value })} required /></label>
           <label>Phone (10–15 digits)<input value={form.phone} inputMode="tel" autoComplete="tel" pattern="[0-9]{10,15}" onChange={(event) => setForm({ ...form, phone: event.target.value })} required /></label>
           <label>Address<textarea value={form.address} autoComplete="street-address" onChange={(event) => setForm({ ...form, address: event.target.value })} required /></label>
           <label>Pincode<input value={form.pincode} inputMode="numeric" autoComplete="postal-code" pattern="[0-9]{5,6}" onChange={(event) => setForm({ ...form, pincode: event.target.value })} required /></label>
@@ -154,7 +166,7 @@ export default function CheckoutPage() {
         </form>
         <aside className="cart-summary">
           <h2>Order summary</h2>
-          {productItems.map((item) => <div key={item.key}><span>{item.quantity} × {item.name}</span><strong>{formatPrice(item.price * item.quantity)}</strong></div>)}
+          {checkoutItems.map((item) => <div key={item.key}><span>{item.quantity} × {item.name}</span><strong>{formatPrice((item.price + (item.shippingFee || 0)) * item.quantity)}</strong></div>)}
           <div><span>Subtotal</span><strong>{formatPrice(subtotal)}</strong></div>
           <p>Delivery charge is not included.</p>
         </aside>

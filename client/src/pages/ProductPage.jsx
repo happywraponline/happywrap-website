@@ -10,21 +10,23 @@ function formatPrice(paise) {
   }).format(paise / 100);
 }
 
-function imageUrl(publicId) {
-  if (!publicId) return "";
-  return `https://res.cloudinary.com/${import.meta.env.VITE_CLOUDINARY_CLOUD_NAME}/image/upload/f_auto,q_auto,w_1200/${publicId}`;
+function imageUrl(cloudName, publicId) {
+  if (!cloudName || !publicId) return "";
+  return `https://res.cloudinary.com/${cloudName}/image/upload/f_auto,q_auto,w_1200/${publicId}`;
 }
 
 export default function ProductPage() {
   const { slug } = useParams();
   const { addItem } = useCart();
   const [product, setProduct] = useState(null);
+  const [cloudName, setCloudName] = useState(import.meta.env.VITE_CLOUDINARY_CLOUD_NAME || "");
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [selectedImage, setSelectedImage] = useState(0);
   const [quantity, setQuantity] = useState(1);
   const [selectedOptions, setSelectedOptions] = useState({});
   const [selectedVariantId, setSelectedVariantId] = useState("");
+  const [machineChoice, setMachineChoice] = useState("cart");
   const [cartMessage, setCartMessage] = useState("");
 
   useEffect(() => {
@@ -37,6 +39,7 @@ export default function ProductPage() {
         if (!response.ok) throw new Error(response.status === 404 ? "Product not found." : "Could not load product.");
         const data = await response.json();
         setProduct(data.product);
+        setCloudName(data.cloudName || import.meta.env.VITE_CLOUDINARY_CLOUD_NAME || "");
         setSelectedVariantId("");
       } catch (requestError) {
         if (requestError.name !== "AbortError") setError(requestError.message);
@@ -97,15 +100,15 @@ export default function ProductPage() {
       <section className="product-detail" aria-labelledby="product-title">
         <div className="product-gallery">
           <div className="product-main-image">
-            {product.images[selectedImage]?.publicId
-              ? <img src={imageUrl(product.images[selectedImage].publicId)} alt={product.name} />
+            {product.images[selectedImage]?.publicId && cloudName
+              ? <img src={imageUrl(cloudName, product.images[selectedImage].publicId)} alt={product.name} />
               : <span className="image-placeholder" aria-label="No product image">HW</span>}
           </div>
           {product.images.length > 1 && (
             <div className="product-thumbnails" aria-label="Product photos">
               {product.images.map((image, index) => (
                 <button type="button" className={selectedImage === index ? "active" : ""} key={image.id} onClick={() => setSelectedImage(index)} aria-label={`View photo ${index + 1}`}>
-                  <img src={imageUrl(image.publicId)} alt="" />
+                  <img src={imageUrl(cloudName, image.publicId)} alt="" />
                 </button>
               ))}
             </div>
@@ -114,7 +117,17 @@ export default function ProductPage() {
         <div className="product-info">
           <p className="eyebrow">{product.category.name}</p>
           <h1 id="product-title">{product.name}</h1>
-          <strong className="product-price">{formatPrice(product.variants?.find((item) => item.id === selectedVariantId)?.price ?? product.price)}</strong>
+          {(() => {
+            const selectedVariant = product.variants?.find((item) => item.id === selectedVariantId);
+            const current = selectedVariant?.price ?? product.price;
+            const compare = selectedVariant?.compareAtPrice ?? product.compareAtPrice;
+            return (
+              <div className="product-price-row">
+                <strong className="product-price">{formatPrice(current)}</strong>
+                {compare && compare > current && <del>{formatPrice(compare)}</del>}
+              </div>
+            );
+          })()}
           <p className="product-description">{product.description || "No description has been added yet."}</p>
 
           {product.variants?.length > 0 && (
@@ -130,7 +143,7 @@ export default function ProductPage() {
                     onChange={() => setSelectedVariantId(variant.id)}
                   />
                   <span>{variant.label}</span>
-                  <strong>{formatPrice(variant.price)}</strong>
+                  <span className="variant-price"><strong>{formatPrice(variant.price)}</strong>{variant.compareAtPrice > variant.price && <del>{formatPrice(variant.compareAtPrice)}</del>}</span>
                 </label>
               ))}
             </fieldset>
@@ -154,7 +167,14 @@ export default function ProductPage() {
               <button type="button" aria-label="Increase quantity" onClick={() => setQuantity((value) => value + 1)}>+</button>
             </div>
           </div>
-          {product.category.orderMode === "WHATSAPP" ? (
+          {product.category.slug === "machines-and-materials" && (
+            <fieldset className="machine-order-choice">
+              <legend>Choose how to order</legend>
+              <label><input type="radio" name="machine-order" checked={machineChoice === "cart"} onChange={() => setMachineChoice("cart")} />Add to cart</label>
+              <label><input type="radio" name="machine-order" checked={machineChoice === "whatsapp"} onChange={() => setMachineChoice("whatsapp")} />Enquire on WhatsApp</label>
+            </fieldset>
+          )}
+          {product.category.orderMode === "WHATSAPP" || (product.category.slug === "machines-and-materials" && machineChoice === "whatsapp") ? (
             <button
               className="button button-primary add-cart"
               type="button"

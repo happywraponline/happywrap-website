@@ -190,9 +190,10 @@ export default function EventsPage() {
                     {form.size === item.size ? "●" : "○"}
                   </button>
                 </div>
+                <p className="event-package-size">{item.size === "SQUARE_50" ? "2 × 2 inches" : "3.1 × 2.1 inches"}</p>
                 {item.tiers.map((tierRow) => (
                   <div className="event-tier" key={tierRow.id}>
-                    <span>{tierRow.label}</span>
+                    <span><strong>{tierRow.label}</strong><small>{tierRow.maxPieces ? `${tierRow.minPieces}–${tierRow.maxPieces} pcs` : `Above ${tierRow.minPieces - 1} pcs`}</small></span>
                     <strong>{formatPrice(tierRow.pricePerPiece)} / piece</strong>
                   </div>
                 ))}
@@ -259,7 +260,7 @@ export default function EventsPage() {
             <label>Number of pieces
               <input type="number" min="100" value={form.pieces} onChange={(event) => setForm({ ...form, pieces: event.target.value })} required />
             </label>
-            {tier ? <p className="package-rate">Matching package: {tier.label} · {formatPrice(tier.pricePerPiece)} per piece</p> : <p className="form-error">This quantity is below the configured minimum or has no matching tier.</p>}
+            {tier ? <p className="package-rate">Matching package: {tier.label} · {formatPrice(tier.pricePerPiece)} per piece</p> : Number(form.pieces) < 100 ? <p className="form-error">Event packages start at 100 pieces.</p> : <p className="form-error">No active price tier covers {form.pieces} pieces. Please contact HappyWrap to confirm pricing.</p>}
           </section>
 
           <section className="event-form-card">

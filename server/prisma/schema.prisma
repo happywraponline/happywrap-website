@@ -82,6 +82,8 @@ model Category {
   slug      String    @unique
   sortOrder Int       @default(0)
   orderMode CategoryOrderMode @default(CART)
+  showInHome Boolean  @default(false)
+  imagePublicId String @default("")
   active    Boolean   @default(true)
   createdAt DateTime  @default(now())
   updatedAt DateTime  @updatedAt
@@ -95,6 +97,7 @@ model Product {
   slug        String          @unique
   description String
   price       Int
+  compareAtPrice Int?
   stockMode   StockMode       @default(MADE_TO_ORDER)
   stock       Int             @default(0)
   needsPhoto  Boolean         @default(false)
@@ -114,6 +117,7 @@ model ProductVariant {
   productId String
   label     String
   price     Int
+  compareAtPrice Int?
   stock     Int     @default(0)
   active    Boolean @default(true)
   product   Product @relation(fields: [productId], references: [id], onDelete: Cascade)
@@ -177,6 +181,8 @@ model ApiRateLimit {
 model Order {
   id            String      @id @default(cuid())
   code          String      @unique
+  userId        String?
+  customerEmail String?
   name          String
   phone         String
   address       String
@@ -219,6 +225,7 @@ model Workshop {
   slug      String   @unique @default(cuid())
   description String @default("")
   posterImage String @default("")
+  posterPublicId String @default("")
   date      DateTime
   startTime String   @default("")
   endTime   String   @default("")
