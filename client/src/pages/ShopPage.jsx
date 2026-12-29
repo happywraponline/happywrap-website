@@ -9,6 +9,11 @@ export function formatPrice(paise) {
   }).format(paise / 100);
 }
 
+function productImageUrl(cloudName, publicId, width = 900) {
+  if (!cloudName || !publicId) return "";
+  return `https://res.cloudinary.com/${cloudName}/image/upload/f_auto,q_auto,w_${width}/${publicId}`;
+}
+
 function CategoryMenu({ categories, activeSlug }) {
   return (
     <nav className="category-filter" aria-label="Shop categories">
@@ -57,6 +62,7 @@ export function ReadyMadePage() {
   const theme = searchParams.get("theme") || "RELIGION";
   const [categories, setCategories] = useState([]);
   const [products, setProducts] = useState([]);
+  const [cloudName, setCloudName] = useState(import.meta.env.VITE_CLOUDINARY_CLOUD_NAME || "");
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const themes = ["RELIGION", "CHARACTERS", "QUOTE", "OTHERS"];
@@ -76,6 +82,7 @@ export function ReadyMadePage() {
         const productData = await productResponse.json();
         setCategories(categoryData.categories);
         setProducts(productData.products);
+        setCloudName(productData.cloudName || categoryData.cloudName || import.meta.env.VITE_CLOUDINARY_CLOUD_NAME || "");
       } catch (requestError) {
         if (requestError.name !== "AbortError") setError(requestError.message);
       } finally {
@@ -115,8 +122,8 @@ export function ReadyMadePage() {
           {products.map((product) => (
             <article className="product-card" key={product.id}>
               <NavLink to={`/product/${product.slug}`} className="product-card-image">
-                {product.images?.[0]?.publicId
-                  ? <img src={`https://res.cloudinary.com/${import.meta.env.VITE_CLOUDINARY_CLOUD_NAME}/image/upload/f_auto,q_auto,w_900/${product.images[0].publicId}`} alt={product.name} />
+                {product.images?.[0]?.publicId && cloudName
+                  ? <img src={productImageUrl(cloudName, product.images[0].publicId)} alt={product.name} />
                   : <span className="image-placeholder">HW</span>}
               </NavLink>
               <div className="product-card-copy">
@@ -137,6 +144,7 @@ export default function ShopPage() {
   const location = useLocation();
   const [categories, setCategories] = useState([]);
   const [products, setProducts] = useState([]);
+  const [cloudName, setCloudName] = useState(import.meta.env.VITE_CLOUDINARY_CLOUD_NAME || "");
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
 
@@ -150,6 +158,7 @@ export default function ShopPage() {
         if (!categoryResponse.ok) throw new Error("Could not load categories.");
         const categoryData = await categoryResponse.json();
         setCategories(categoryData.categories);
+        setCloudName(categoryData.cloudName || import.meta.env.VITE_CLOUDINARY_CLOUD_NAME || "");
 
         if (!category) {
           setProducts([]);
@@ -166,6 +175,7 @@ export default function ShopPage() {
           if (!productResponse.ok) throw new Error("Could not load products.");
           const productData = await productResponse.json();
           setProducts(productData.products);
+          setCloudName(productData.cloudName || categoryData.cloudName || import.meta.env.VITE_CLOUDINARY_CLOUD_NAME || "");
         } else {
           setProducts([]);
         }
@@ -234,8 +244,8 @@ export default function ShopPage() {
           {products.map((product) => (
             <article className="product-card" key={product.id}>
               <NavLink to={`/product/${product.slug}`} className="product-card-image">
-                {product.images?.[0]?.publicId
-                  ? <img src={`https://res.cloudinary.com/${import.meta.env.VITE_CLOUDINARY_CLOUD_NAME}/image/upload/f_auto,q_auto,w_900/${product.images[0].publicId}`} alt={product.name} />
+                {product.images?.[0]?.publicId && cloudName
+                  ? <img src={productImageUrl(cloudName, product.images[0].publicId)} alt={product.name} />
                   : <span className="image-placeholder">HW</span>}
               </NavLink>
               <div className="product-card-copy">

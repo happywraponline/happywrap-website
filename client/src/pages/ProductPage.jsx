@@ -10,15 +10,16 @@ function formatPrice(paise) {
   }).format(paise / 100);
 }
 
-function imageUrl(publicId) {
-  if (!publicId) return "";
-  return `https://res.cloudinary.com/${import.meta.env.VITE_CLOUDINARY_CLOUD_NAME}/image/upload/f_auto,q_auto,w_1200/${publicId}`;
+function imageUrl(cloudName, publicId) {
+  if (!cloudName || !publicId) return "";
+  return `https://res.cloudinary.com/${cloudName}/image/upload/f_auto,q_auto,w_1200/${publicId}`;
 }
 
 export default function ProductPage() {
   const { slug } = useParams();
   const { addItem } = useCart();
   const [product, setProduct] = useState(null);
+  const [cloudName, setCloudName] = useState(import.meta.env.VITE_CLOUDINARY_CLOUD_NAME || "");
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [selectedImage, setSelectedImage] = useState(0);
@@ -38,6 +39,7 @@ export default function ProductPage() {
         if (!response.ok) throw new Error(response.status === 404 ? "Product not found." : "Could not load product.");
         const data = await response.json();
         setProduct(data.product);
+        setCloudName(data.cloudName || import.meta.env.VITE_CLOUDINARY_CLOUD_NAME || "");
         setSelectedVariantId("");
       } catch (requestError) {
         if (requestError.name !== "AbortError") setError(requestError.message);
@@ -98,15 +100,15 @@ export default function ProductPage() {
       <section className="product-detail" aria-labelledby="product-title">
         <div className="product-gallery">
           <div className="product-main-image">
-            {product.images[selectedImage]?.publicId
-              ? <img src={imageUrl(product.images[selectedImage].publicId)} alt={product.name} />
+            {product.images[selectedImage]?.publicId && cloudName
+              ? <img src={imageUrl(cloudName, product.images[selectedImage].publicId)} alt={product.name} />
               : <span className="image-placeholder" aria-label="No product image">HW</span>}
           </div>
           {product.images.length > 1 && (
             <div className="product-thumbnails" aria-label="Product photos">
               {product.images.map((image, index) => (
                 <button type="button" className={selectedImage === index ? "active" : ""} key={image.id} onClick={() => setSelectedImage(index)} aria-label={`View photo ${index + 1}`}>
-                  <img src={imageUrl(image.publicId)} alt="" />
+                  <img src={imageUrl(cloudName, image.publicId)} alt="" />
                 </button>
               ))}
             </div>
